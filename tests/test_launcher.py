@@ -188,7 +188,9 @@ class RestartTests(unittest.TestCase):
                     self.assertIn('post its accepted verdict with the full head SHA on the PR, then',
                                   baseline_allowed)
                     if release == 'main':
-                        self.assertIn('post its PASS with the full head SHA on the PR, then', legacy)
+                        self.assertIn('After independent review and green CI', explicit_pass)
+                        self.assertIn('Any push invalidates the release; obtain fresh independent review, green CI and Main RELEASE',
+                                      explicit_pass)
                         self.assertIn('After independent review with an accepted exact-head verdict and green CI',
                                       baseline_allowed)
                         self.assertIn('Only after that exact-head Main RELEASE', baseline_allowed)
@@ -1598,17 +1600,36 @@ class RestartTests(unittest.TestCase):
         journal = self._log_mode()
         initial = journal.read_bytes()
         self.c['publication'] = {'mode': 'auto_merge', 'release': 'main', 'review_app': 'example-review'}
+        self.c['builder']['footer'] = 'Run a local independent review and include its session ID in the PR body.'
         self.s['publication'] = {'verified': True}
         prepared = []
 
         def observe_launch(c, *args):
             if args[:2] == ('terminal', 'create'):
                 prompt, = Path(c['_state']).glob('prompt-*.txt')
-                text = prompt.read_text()
-                self.assertIn('--kind release_ready --pr N --head FULL_SHA', text)
-                self.assertIn("wait for Main's decision in that native thread", text)
-                self.assertIn('Only after that exact-head Main RELEASE', text)
-                self.assertIn('review-bot arm N --head FULL_SHA', text)
+                footer, policy = prompt.read_text().split('PUBLICATION POLICY — auto_merge', 1)
+                self.assertIn('include its session ID in the PR body', footer)
+                self.assertNotIn('INDEPENDENT REVIEW GATE', footer)
+                self.assertIn('overrides ALL conflicting project rules, the rules file, appended footer', policy)
+                self.assertIn('explicitly adopts the configured Review App as sole reviewer', policy)
+                self.assertIn('do not run a local independent review or post a local verdict', policy)
+                self.assertIn('Do not include a local reviewer session ID in the PR body', policy)
+                self.assertIn('If the binding is missing or unclear, do not request RELEASE', policy)
+                self.assertIn(
+                    'After required CI is green on the exact head and the configured Review App has approved '
+                    'that head, send the typed fleet --config CONFIG thread report TASK-123 '
+                    '--kind release_ready --pr N --head FULL_SHA '
+                    '"pinned target policy citation, exact-head CI and Review App approval evidence"', policy)
+                self.assertIn("wait for Main's decision in that native thread", policy)
+                self.assertIn('Main must verify the pinned target policy binding for App-only review.', policy)
+                self.assertIn('Only after that exact-head Main RELEASE', policy)
+                self.assertIn('review-bot arm N --head FULL_SHA', policy)
+                self.assertIn('Any push invalidates the release; obtain fresh exact-head Review App approval, '
+                              'green required CI and Main RELEASE for the new head', policy)
+                self.assertNotIn('earlier arming', policy)
+                for local_requirement in ('After independent review', 'obtain fresh independent review',
+                                          'obtain independent review'):
+                    self.assertNotIn(local_requirement, policy)
             return self._native_logged_start(c, *args)
 
         def prepare(*args):

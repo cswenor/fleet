@@ -204,24 +204,22 @@ the [guarded manual merge](manual-publication.md) after both gates and any Main 
 
 ### Opt-in bot/native auto-merge mode
 
-In `auto_merge`, builders never merge directly or with `--admin`, or touch
-`publication.hold_label` (default `hold`). `publication.release` accepts
-`main` (default) or `none`; manual mode ignores it. An explicit
-`review.accepted_verdicts` requires a local verdict allowed by both the list
-and pinned target.
+In `auto_merge`, never merge directly or via `--admin`, or touch
+`publication.hold_label` (default `hold`). `publication.release` is `main`
+(default) or `none`, ignored in manual mode. An explicit `review.accepted_verdicts`
+requires a local verdict allowed by that list and pinned policy. Otherwise cite
+the pinned policy explicitly adopting `publication.review_app` as sole reviewer
+(no local review, verdict or session ID); withhold if missing or unclear.
 
 - `main`: send `thread report REF --kind release_ready --pr N --head FULL_SHA
-  "evidence"` and wait for Main's exact-head **RELEASE**. Main verifies a local
-  verdict (`PASS` if omitted), required current-head CI, the configured
-  `publication.review_app` successful check plus exact-head APPROVE, and no hold/draft/unticked Gate
-  box/project veto. Wrong-App, stale/dismissed review or unknown provenance is
-  insufficient; generic check success is not eligibility.
-- `none`: push and immediately send the same exact-head report, before CI/App
-  completion. With `review.accepted_verdicts`, first obtain and post the accepted
-  local verdict. Otherwise cite the pinned policy explicitly adopting the App
-  as sole reviewer; withhold if missing or unclear. No local review or verdict.
-  Main verifies head, verdict or App-only binding, and vetoes before arming.
-  This requests arming, not RELEASE. GitHub still enforces merge gates.
+  "evidence"` after exact-head required CI and App approval (or local verdict
+  and green CI if configured). Await **RELEASE**. Main verifies the review path,
+  exact-head required CI, App check and APPROVE, and no hold/draft/Gate veto.
+  Wrong-App, stale/dismissed or unknown evidence blocks release.
+- `none`: post the local verdict if configured, then report before CI/App
+  completion. Otherwise wait for both on the exact head unless pinned policy
+  permits earlier arming explicitly. Main verifies head, review path, timing
+  and vetoes. Request arming, not RELEASE. GitHub enforces merge gates.
 
 Arm only with `fleet --config CONFIG review-bot arm N --head FULL_SHA` against
 `REVIEW_REPO`. Operator gh auth verifies live protection and bypass visibility;

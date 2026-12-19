@@ -1382,15 +1382,16 @@ Before publishing, requesting RELEASE or arming, require a verdict allowed both 
             verdict = 'accepted verdict' if baseline_allowed else 'PASS'
             accepted = ' with an accepted exact-head verdict' if baseline_allowed else ''
             release = publication.get('release', 'main')
-            app_only = release == 'none' and verdicts is None
-            rearm = (
-                'To re-arm after pushing a new publication candidate, repeat the exact-head release_ready report and await Main as above. Never send release_ready for a PARK/WIP push.'
-                if app_only else
-                f'Never leave auto-merge armed across an unreviewed push. After pushing, obtain independent review of the new exact head and post its {verdict} with the full head SHA on the PR, then satisfy the configured release policy above before re-arming.'
-            )
+            app_only = verdicts is None
+            if app_only:
+                app_binding = ('Verify that the pinned target policy explicitly adopts the configured Review App as sole reviewer. '
+                               'Under the confirmed App-only policy, do not run a local independent review or post a local verdict.')
+                rearm = 'To re-arm after pushing a new publication candidate, repeat the exact-head release_ready report and await Main as above. Never send release_ready for a PARK/WIP push.'
+            else:
+                rearm = f'Never leave auto-merge armed across an unreviewed push. After pushing, obtain independent review of the new exact head and post its {verdict} with the full head SHA on the PR, then satisfy the configured release policy above before re-arming.'
             if release == 'none':
                 if app_only:
-                    before_report = '''Before requesting arming, verify that the pinned target policy explicitly adopts the configured Review App as sole reviewer. If that binding is missing or unclear, do not request arming; ask Main to reconcile the policy and configuration. Under the confirmed App-only policy, do not run a local independent review or post a local verdict. When ready to publish, push the current head.'''
+                    before_report = f'''{app_binding} If that binding is missing or unclear, do not request arming; ask Main to reconcile the policy and configuration. When ready to publish, push the current head.'''
                     report_when = 'After required CI is green on the exact head and the configured Review App has approved that head, send'
                     early_arming = ' If the pinned target review policy explicitly permits earlier arming, send the report after pushing without waiting for CI/App completion and cite that permission.'
                     evidence = 'live PR/head and pinned policy binding for App-only review'
@@ -1405,10 +1406,21 @@ Before publishing, requesting RELEASE or arming, require a verdict allowed both 
 Main verifies the {evidence} and no hold or veto, then runs {arm_command} with operator protection-read access. Builders do not arm or obtain operator credentials. Main replies with the observed native state and arming actor; record them on Pad with {receipt}.
 GitHub still requires the configured Review App's exact-head APPROVE, App-bound app-approval (plus codex-review outside native queue mode), and producer-bound required CI before actual merge. Arming is not approval. Never alter the hold label or bypass required rules.'''
             else:
-                release_policy = f'''After independent review{accepted} and green CI, send the typed fleet --config CONFIG thread report {ref} --kind release_ready --pr N --head FULL_SHA "evidence" for the exact PR and full current head SHA; wait for Main's decision in that native thread. Generic checks_conclusion is never proof of eligibility.
-Main must verify the configured GitHub App's successful check on the exact current head and its exact-head APPROVE evidence, green required CI, and no configured hold label or veto. Only Main may issue RELEASE for that exact PR/head; MERGE GO is not authorization in this mode.
+                if app_only:
+                    before_report = f'''{app_binding} Do not include a local reviewer session ID in the PR body, even if the footer asks for one. If the binding is missing or unclear, do not request RELEASE; ask Main to reconcile the policy and configuration. When ready to publish, push the current head.
+After required CI is green on the exact head and the configured Review App has approved that head,'''
+                    report_evidence = 'pinned target policy citation, exact-head CI and Review App approval evidence'
+                    main_review_check = 'Main must verify the pinned target policy binding for App-only review. '
+                    renewed_gates = 'obtain fresh exact-head Review App approval, green required CI and Main RELEASE'
+                else:
+                    before_report = f'After independent review{accepted} and green CI,'
+                    report_evidence = 'evidence'
+                    main_review_check = ''
+                    renewed_gates = f'obtain fresh independent review{accepted}, green CI and Main RELEASE'
+                release_policy = f'''{before_report} send the typed fleet --config CONFIG thread report {ref} --kind release_ready --pr N --head FULL_SHA "{report_evidence}" for the exact PR and full current head SHA; wait for Main's decision in that native thread. Generic checks_conclusion is never proof of eligibility.
+{main_review_check}Main must verify the configured GitHub App's successful check on the exact current head and its exact-head APPROVE evidence, green required CI, and no configured hold label or veto. Only Main may issue RELEASE for that exact PR/head; MERGE GO is not authorization in this mode.
 Only after that exact-head Main RELEASE, the builder or Main may arm with {arm_command}. Record the actual actor who armed auto-merge on Pad with the PR/head and release evidence.
-Any push invalidates the release; obtain fresh independent review{accepted}, green CI and Main RELEASE for the new head before arming again.'''
+Any push invalidates the release; {renewed_gates} for the new head before arming again.'''
             if app_only:
                 review_exception = '; does not override the pinned target review policy on reviewer choice or arming order'
             else:

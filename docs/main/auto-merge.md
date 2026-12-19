@@ -79,22 +79,26 @@ pause new arming and approve deployments and let in-flight operations finish:
 they use the configuration loaded at startup. Editing config does not undo
 existing arming. Use hold and verify disarm/dequeue to suspend publication.
 
-`release: main` requires a local independent final-head verdict (`PASS` if
-`review.accepted_verdicts` is omitted). With `release: none`, omitting that key
-selects the configured Review App as sole reviewer; use this only when the
-pinned target policy explicitly adopts that App as sole reviewer. Before
-upgrading a `release: none` project that still requires local review, ensure
-its config includes the appropriate explicit verdict list. An explicit list
-requires a local verdict allowed by both the list and the pinned target.
+With either release mode, omitting `review.accepted_verdicts` selects the
+configured Review App as sole reviewer. Use this only when the pinned target
+policy explicitly adopts that App as sole reviewer; withhold the report if the
+binding is missing or unclear. Before upgrading a project that still requires
+local review, configure an explicit verdict list. A local verdict must be
+allowed by both that list and the pinned target.
 Main notifies in-flight builders if the list narrows. A config edit does not
 revoke arming; use hold
 and verified disarm/dequeue to suspend publication. Fleet's manual review policy
 is not permission to arm elsewhere.
 
-With `release: main`, for each exact-head `release_ready` request, Main checks:
+With `release: main`, an App-only builder reports `release_ready` after green
+required CI and configured Review App approval on the exact head. Cite the
+pinned policy and exact-head evidence, not a local verdict or session ID. With
+an explicit list, the builder obtains the accepted local verdict and green CI
+before reporting. For each request, Main checks:
 
-1. Independent unadvised reviewer/session evidence and a final-head verdict
-   accepted by the project's current `review.accepted_verdicts` and pinned policy.
+1. The cited pinned policy's App-only binding, or, with an explicit list, local
+   unadvised reviewer/session evidence and a final-head verdict allowed by the
+   current list and pinned policy.
 2. All required CI on the **current** PR head, not aggregate success alone.
 3. The configured Review App's successful check **and APPROVE review with that
    head's commit ID**. A same-named check from another App, stale-head approval,
@@ -109,16 +113,19 @@ Reply **RELEASE PR N HEAD FULL_SHA** in the original native question thread,
 not MERGE GO, and record the ruling on Pad. The authorized builder or Main may
 then run `fleet --config CONFIG review-bot arm N --head FULL_SHA`, recording
 the observed actor and exact release/head. Builders never merge
-directly/admin or touch the hold label. A new push invalidates RELEASE and
-requires fresh review/CI/App approval and a new ruling.
+directly/admin or touch the hold label. A new push invalidates RELEASE: require
+fresh exact-head CI and App approval, a fresh local verdict only when configured,
+and a new ruling.
 
 With `release: none`, after pushing the builder sends
 `thread report --kind release_ready` with the PR and full head SHA. If
 `review.accepted_verdicts` is set, first post the accepted exact-head verdict
 and include its evidence. Otherwise cite the pinned policy binding for
 App-only review instead of running or posting a local review. Withhold the
-request if the binding is missing or unclear. Do not wait for CI/App
-completion. This is an arming request, not a RELEASE decision. Main matches
+request if the binding is missing or unclear. With a local verdict, do not wait
+for CI/App completion; with App-only review, wait for both on the exact head
+unless the pinned policy explicitly permits earlier arming. This is an arming
+request, not a RELEASE decision. Main matches
 the live PR/head, verifies the required verdict or App-only binding and
 arming order, checks for holds or vetoes, and runs
 `fleet --config CONFIG review-bot arm N --head FULL_SHA` using operator
