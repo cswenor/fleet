@@ -134,6 +134,13 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-641:** [`publication.release: main`](main/auto-merge.md#opt-in-native-auto-merge-publication)
+with no `review.accepted_verdicts` uses the configured Review App as sole
+reviewer when adopted by the pinned target policy. Builders report exact-head
+required CI and App approval and wait for Main RELEASE; no local review
+or session ID. An explicit verdict list and Fleet manual publication still
+require local review. Consumer rollout is Main-owned.
+
 **TASK-632:** App-only `publication.release: none` launch prompts tell builders
 to report `release_ready` after exact-head required CI and Review App approval
 unless the pinned target review policy explicitly permits earlier arming.

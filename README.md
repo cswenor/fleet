@@ -45,9 +45,11 @@ or require pre-merge Pad filing. Older targets retain their pinned verdict rules
 
 `review.accepted_verdicts` is a nonempty list of distinct `PASS` and/or
 `BASELINE-ONLY` verdicts. When omitted, manual publication follows project policy,
-`auto_merge` with `release: main` still requires local `PASS`, and `auto_merge`
-with `release: none` uses the configured Review App as sole reviewer. An explicit
-list narrows eligibility to verdicts also permitted by the pinned target's
+and either `auto_merge` release mode uses the configured Review App as sole
+reviewer if the pinned target policy explicitly adopts it. Withhold the report
+if the binding is missing or unclear. Projects that require a local verdict
+in auto-merge must configure an explicit list. The list narrows eligibility
+to verdicts also permitted by the pinned target's
 review policy for that publication action. For example, set
 `review: {accepted_verdicts: [PASS, BASELINE-ONLY]}` only if the target permits
 both. The generated prompt accepts `BASELINE-ONLY`
@@ -100,17 +102,20 @@ add/remove the hold label. The pinned target policy must permit the chosen
 review path.
 `publication.release` selects the arming policy:
 
-- `main` (default): after independent review and green CI send
-  `thread report REF --kind release_ready --pr N --head FULL_SHA "evidence"`.
-  Main verifies required current-head CI, the configured App's successful check
-  and exact-head APPROVE, plus no hold/draft/veto, then records **RELEASE** for
-  that PR/head. Only then may the authorized builder or Main arm auto-merge.
-- `none`: after pushing the exact head, the builder sends the same typed report
-  without waiting for CI/App completion. If `review.accepted_verdicts` is set,
-  first obtain and post an accepted exact-head local verdict. Otherwise cite
-  the pinned policy adopting the configured App as sole reviewer, or withhold
-  the request if that binding is unclear. Main checks the current head, verdict
-  or App-only binding, and vetoes, runs the guarded arm command
+- `main` (default): with App-only review, send
+  `thread report REF --kind release_ready --pr N --head FULL_SHA "evidence"`
+  after green required CI and Review App approval on that head. Cite the pinned
+  policy instead of posting a local verdict or session ID. With an explicit list,
+  obtain the accepted local verdict and green CI before reporting. Main verifies
+  source-bound review against the live target policy, required current-head CI,
+  the configured App's successful check and exact-head APPROVE, and no
+  hold/draft/veto before issuing **RELEASE** for that PR/head. Only then may the
+  authorized builder or Main arm auto-merge.
+- `none`: with an explicit list, post the accepted local verdict and send the
+  same exact-head report without waiting for CI/App completion. With App-only
+  review, cite the pinned policy and wait for exact-head required CI and App
+  approval unless that policy explicitly permits earlier arming. Main checks
+  the head, review path, arming order and vetoes, runs the guarded arm command,
   and replies with observed state and actor, not RELEASE. GitHub still enforces
   merge gates.
 

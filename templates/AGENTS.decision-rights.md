@@ -116,21 +116,21 @@ necessarily for arming. Builders NEVER merge directly or with admin bypass, and
 NEVER modify the hold label. `publication.release` is `main` (default) or `none`
 and is ignored in manual mode. An explicit `review.accepted_verdicts` requires
 a local exact-head verdict allowed by both the list and the pinned target policy.
-Fleet's own manual publication still requires exact-head Main GO.
+If the list is omitted, cite the pinned policy explicitly adopting the
+configured Review App as sole reviewer; withhold if missing or unclear. Do
+not run a local review or post its verdict or session ID. Fleet's own manual
+publication still requires exact-head Main GO.
 
-- `main`: send `thread report REF --kind release_ready --pr N --head FULL_SHA
-  "evidence"` and wait for Main's exact-head **RELEASE**. Main verifies independent
-  review (`PASS` if the list is omitted), required CI, the configured
-  `publication.review_app` successful check
-  and exact-head APPROVE, and no hold/draft/veto. Unknown, stale-head or wrong-App
-  evidence cannot authorize release; aggregate check success is not eligibility.
-- `none`: push the publication candidate and send the same typed exact-head
-  `release_ready` report before CI/App completion. With an explicit list, post
-  the accepted local verdict first. If the list is omitted, cite the pinned
-  policy explicitly adopting the configured Review App as sole reviewer and
-  permitting early arming. Do not run or post a local review; withhold the
-  report if the binding is missing or unclear. Main verifies the live head,
-  verdict or App-only binding, and vetoes, arms with operator protection-read
+- `main`: with App-only review, wait for green required CI and App approval on
+  the exact head. With an explicit list, obtain the local verdict and green CI.
+  Send `thread report REF --kind release_ready --pr N --head FULL_SHA
+  "evidence"` and await **RELEASE**. Main matches source-bound review to the live
+  target tip and policy, verifies required CI and the App check and APPROVE on
+  that head, and rules out hold/draft/veto. Withhold for unknown, stale or wrong-App evidence.
+- `none`: with a local verdict, post it and send the same report before CI/App
+  completion. With App-only review, wait for both on the exact head unless the
+  pinned policy explicitly permits earlier arming. Main verifies the head,
+  review path, arming order and vetoes, arms with operator protection-read
   access, and replies with native state and actor, not RELEASE. Required CI
   and exact-head Review App approval still gate merge.
 
