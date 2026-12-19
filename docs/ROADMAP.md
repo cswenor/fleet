@@ -134,6 +134,12 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-619:** With [`publication.release: none`](main/auto-merge.md#opt-in-native-auto-merge-publication)
+and no `review.accepted_verdicts`, builders report a publication candidate's
+exact head and cite the pinned policy adopting the Review App as sole reviewer;
+exact-head App approval and required CI still gate merge. Explicit verdict
+lists, `release: main` and Fleet manual publication retain local review.
+
 **TASK-614 (owner via Hestia `msg_23034386c431` / `msg_93235743a884`):** Muster,
 Clear Intent and My Palate may bind the [Main-only manual waiver](../.omp/skills/fleet/references/manual-publication.md#main-only-waiver)
 in their target policy. The project Main can merge after a completed exact-head
