@@ -944,6 +944,7 @@ class RestartTests(unittest.TestCase):
         seed = journal.read_bytes()
         branch = 'task-123-test'
         suffix = branch + '-2'
+        main = git('rev-parse', 'HEAD')
         git('config', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/main')
         user_file = Path(self.slot) / 'local notes'
         user_file.write_bytes(b'preserve\x00me')
@@ -967,9 +968,11 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(git('for-each-ref', 'refs/remotes/origin/' + branch), '')
         with self.subTest(case='remote-only, omitted by fetch'):
             assert_refused(f'{branch} already exists on origin')
-        with self.subTest(case='published suffix after historical merge'):
-            assert_refused(f'{suffix} already exists on origin',
-                           github=lambda c, *args: [{'number': 1}] if args[args.index('--head') + 1] == branch else [])
+        def historical_merge(c, *args):
+            return [{'number': 1, 'headRefOid': main}] if args[args.index('--head') + 1] == branch else []
+
+        with self.subTest(case='published suffix after exact merged head'):
+            assert_refused(f'{suffix} already exists on origin', github=historical_merge)
         git('switch', '-c', branch)
         with self.subTest(case='current published branch at main'):
             assert_refused(f'{branch} already exists on origin')
@@ -978,10 +981,11 @@ class RestartTests(unittest.TestCase):
             assert_refused(f'{branch} already exists on origin')
         git('switch', '-c', 'fixture-source')
         git('commit', '--allow-empty', '-m', 'published task commit')
+        published = git('rev-parse', 'HEAD')
         git('push', 'origin', f'HEAD:refs/heads/{branch}')
         git('switch', 'main')
-        with self.subTest(case='remote has newer work'):
-            assert_refused(f'{branch} already exists on origin')
+        with self.subTest(case='remote has newer work than the historical merge'):
+            assert_refused(f'{branch} already exists on origin', github=historical_merge)
         git('switch', branch)
         git('commit', '--allow-empty', '-m', 'different local task commit')
         git('switch', 'main')
@@ -990,11 +994,14 @@ class RestartTests(unittest.TestCase):
         git('switch', branch)
         with self.subTest(case='current published branch with local work'):
             assert_refused(f'{branch} already exists on origin')
+        def recorded_merges(c, *args):
+            tip = {branch: published, suffix: main}.get(args[args.index('--head') + 1])
+            return [{'number': 1, 'headRefOid': tip}] if tip else []
+
         with self.subTest(case='current historical merged branch'):
-            assert_refused(f'{branch} was already merged', github=lambda *_: [{'number': 1}])
+            assert_refused(f'{branch} was already merged', github=recorded_merges)
         git('switch', 'main')
-        code, output, error = self._launch_log_cli(
-            github=lambda c, *args: [{'number': 1}] if args[args.index('--head') + 1] in (branch, suffix) else [])
+        code, output, error = self._launch_log_cli(github=recorded_merges)
         self.assertEqual(code, 0, error)
         self.assertEqual(json.loads(output)['branch'], branch + '-3')
         self.assertEqual(git('rev-parse', 'HEAD'), git('rev-parse', 'main'))
@@ -1064,6 +1071,25 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(code, 0, error)
         self.assertEqual(json.loads(output)['branch'], branch)
         self.assertEqual(git('rev-parse', 'HEAD'), main)
+
+    def test_log_launch_checks_reused_tip_after_a_successful_checkout_hook(self):
+        git, journal, _ = self._log_branch_origin()
+        seed = journal.read_bytes()
+        branch = 'task-123-test'
+        main = git('rev-parse', 'HEAD')
+        git('branch', branch)
+        hook = Path(self.slot) / '.git/hooks/post-checkout'
+        hook.write_text('#!/bin/sh\nexec git -c user.name=Fixture -c user.email=fixture@example.invalid '
+                        'commit --quiet --allow-empty -m "hook changes the branch tip"\n')
+        hook.chmod(0o755)
+        code, _, error = self._launch_log_cli()
+        self.assertEqual(code, 2, error)
+        self.assertIn(f'existing task branch {branch} changed during checkout', error)
+        self.assertEqual(git('branch', '--show-current'), branch)
+        self.assertEqual(git('rev-parse', 'HEAD^'), main)
+        self.assertEqual(git('status', '--porcelain'), '')
+        self.assertEqual(journal.read_bytes(), seed)
+        self.assertEqual((self.sent, self.created), ([], 0))
 
     def test_log_launch_cli_revalidates_ordinary_checkout_before_dispatch(self):
         journal = self._log_mode()

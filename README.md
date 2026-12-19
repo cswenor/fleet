@@ -1248,8 +1248,8 @@ detached or unpushed current work before switching. It creates
 log-mode launch refuses a candidate published on origin, even if it is already
 checked out or is missing from local tracking refs. It reuses an existing
 branch only if it is unpublished and at live `main`. Merged names (including
-GitHub squash/rebase merges) are preserved and skipped with numeric suffixes
-(`-2`, `-3`, …) when selecting a fresh branch. See
+GitHub squash/rebase merges) are skipped with numeric suffixes (`-2`, `-3`, …)
+when origin's head is absent or matches the merged PR head. See
 [launch refusal and recovery](docs/main/launch-builders.md#brief-and-launch-builders).
 Short-name tags cannot shadow the exact main tracking ref; if it is missing or
 ambiguous, launch refuses. No stash, reset or clean is used.

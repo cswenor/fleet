@@ -363,8 +363,8 @@ def _check_launch_origin(c, slot, *, purpose='next-piece preparation', env=None)
         raise ValueError(f'{purpose} requires one canonical GitHub push URL for lane origin')
 
 
-def _unpublished_origin_main(origin_git, branch):
-    """Prove the task head is absent independently of the lane's fetch refspec."""
+def _ordinary_origin_heads(origin_git, branch):
+    """Read live main and the exact task head, independent of fetch refspecs."""
     candidate, main = 'refs/heads/' + branch, 'refs/heads/main'
     reason = f'launch withheld: cannot verify exact origin heads for task branch {branch}'
     try:
@@ -381,10 +381,7 @@ def _unpublished_origin_main(origin_git, branch):
         heads[ref] = oid
     if main not in heads:
         raise ValueError(reason)
-    if candidate in heads:
-        raise ValueError(f'launch withheld: task branch {branch} already exists on origin; '
-                         'ordinary launch cannot adopt published work')
-    return heads[main]
+    return heads[main], heads.get(candidate)
 
 
 def _require_unused_task_tip(branch, commit, main):
@@ -588,12 +585,20 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         ) if key in os.environ}
         return run(['git', *args], slot, env=env | transport if transport else env, **kwargs)
 
-    def merged_name(branch):
-        # PR state also recognizes squash/rebase merges without guessing ancestry.
-        return bool(gh(c, 'pr', 'list', '--repo', c['repo'], '--state', 'merged',
-                       '--head', branch, '--limit', '1', '--json', 'number'))
-
     logged = c.get('lane_log') == 'log'
+
+    def merged_prs(branch):
+        # PR state also recognizes squash/rebase merges without guessing ancestry.
+        return gh(c, 'pr', 'list', '--repo', c['repo'], '--state', 'merged',
+                  '--head', branch, '--limit', '1', '--json', 'number,headRefOid' if logged else 'number')
+
+    def check_origin_heads(branch, merged):
+        main, published = _ordinary_origin_heads(origin_git, branch)
+        if published is not None and (not merged or merged[0].get('headRefOid') != published):
+            raise ValueError(f'launch withheld: task branch {branch} already exists on origin; '
+                             'ordinary launch cannot adopt published work')
+        return main
+
     if merged_piece is not None:
         # A clean index and pinned HEAD can coexist with an unfinished operation.
         for marker in ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge',
@@ -667,11 +672,12 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         _require_ordinary_clean_tracked(slot, env, keep_uncommitted=keep_uncommitted)
         if logged and resume_branch is None:
             _check_launch_origin(c, slot, purpose='ordinary launch', env=env)
-            if merged_name(current):
+            merged = merged_prs(current)
+            origin_main = check_origin_heads(current, merged)
+            if merged:
                 raise ValueError(f'launch withheld: task branch {current} was already merged; '
                                  'use a fresh branch or recorded continuation')
-            _require_unused_task_tip(current, git('rev-parse', 'HEAD').strip(),
-                                     _unpublished_origin_main(origin_git, current))
+            _require_unused_task_tip(current, git('rev-parse', 'HEAD').strip(), origin_main)
         if dry_run and c.get('builder', {}).get('rules_file'):
             if keep_uncommitted:
                 if not (Path(slot) / c['builder']['rules_file']).is_file():
@@ -705,7 +711,9 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         local = 'refs/heads/' + branch
         remote = 'refs/remotes/origin/' + branch
         local_exists = local in refs
-        if merged_name(branch):
+        merged = merged_prs(branch)
+        origin_main = check_origin_heads(branch, merged) if logged else None
+        if merged:
             suffix += 1
             branch = f'{base}-{suffix}'
             continue
@@ -717,7 +725,6 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
             raise ValueError(f'launch withheld: task branch {branch} exists only on origin; '
                              'check for local path collisions, then create the local tracking branch '
                              f'with git switch --no-overwrite-ignore -c {branch} --track {remote} and retry')
-        origin_main = _unpublished_origin_main(origin_git, branch) if logged else None
         destination = local if local_exists else 'refs/remotes/origin/main'
         if not local_exists:
             # Even a fully qualified name can match Git's fallback ref namespaces.
@@ -757,7 +764,9 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         else:
             git(*switch, '--no-track', '-c', branch, commit)
         if logged:
-            # Checkout can activate branch-dependent Git configuration.
+            # A checkout hook can leave a clean branch with a different tip or origin.
+            if local_exists and git('rev-parse', 'HEAD').strip() != commit:
+                raise ValueError(f'launch withheld: existing task branch {branch} changed during checkout')
             _check_launch_origin(c, slot, purpose='ordinary launch', env=env)
         return branch, inventory, None
 

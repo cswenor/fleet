@@ -80,7 +80,8 @@ Different-ref launch fetches origin, refuses detached or unpushed work and
 prepares `task-<n>-<title-slug>` from `refs/remotes/origin/main`. Log-mode
 launch checks origin directly, refusing published names even when not tracked
 locally, checked out, or suffixed. It reuses unpublished branches only at
-live `main`. Merged names are skipped with numeric suffixes; launch from
+live `main`. Skip a merged name with a numeric suffix only if origin has
+no head for it or still advertises the exact merged PR head. Launch from
 a checked-out merged task branch refuses. Main reconciles the branch and
 any PR; creating a local tracking branch is not recovery.
 Ownership refusal precedes Fleet's checkout, branch creation and reservation.
