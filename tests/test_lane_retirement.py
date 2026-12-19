@@ -902,7 +902,7 @@ class LaneRetirementTests(unittest.TestCase):
                 patch.object(launcher.snapshot, 'collect', return_value=fresh),
                 patch.object(launcher, '_log_project_admission', return_value=9),
                 patch.object(launcher, '_require_log_main'),
-                patch.object(launcher, '_check_next_piece_origin'),  # Local bare origin, real Git checkout.
+                patch.object(launcher, '_check_launch_origin'),  # Local bare origin, real Git checkout.
                 patch.object(lane_completion, 'gh', return_value=pull),
                 patch.object(launcher, 'gh', return_value={'data': {'repository': {
                     'databaseId': 9, 'ref': {'prefix': 'refs/heads/', 'name': 'main', 'target': {'oid': main}},

@@ -686,7 +686,7 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(receipt['terminal'], 'new-terminal')
         self.assertEqual(receipt['terminal_incarnation_id'], 'created')
 
-    def _launch_log_cli(self, ref='TASK-123', slot=None):
+    def _launch_log_cli(self, ref='TASK-123', slot=None, *, github=None, check_origin=False):
         stdout, stderr = io.StringIO(), io.StringIO()
         self.s['quota']['fetched_at'] = time.time()
         argv = ['fleet', 'launch', ref, '--slot', slot or self.slot]
@@ -699,7 +699,9 @@ class RestartTests(unittest.TestCase):
               patch.object(health, 'coordinator', return_value=self.main_liveness),
               patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS),
               patch.object(dispatcher, 'pad', side_effect=self.pad_item),
-              patch.object(launcher, 'gh', return_value=[]),
+              patch.object(launcher, 'gh', side_effect=github, return_value=[]),
+              patch.object(launcher, '_check_launch_origin',
+                           wraps=launcher._check_launch_origin if check_origin else None),
               patch.object(service_env, 'run', side_effect=self.reset_probe)):
             code = cli.main()
         return code, stdout.getvalue(), stderr.getvalue()
@@ -911,12 +913,183 @@ class RestartTests(unittest.TestCase):
 
         user_file = nested_path / 'local notes'
         user_file.write_text('keep me')
+        git('branch', 'main')
+        git('clone', '--bare', '--single-branch', '--branch', 'main', self.slot, str(slot.parent / 'origin.git'))
+        git('remote', 'add', 'origin', str(slot.parent / 'origin.git'))
         code, output, error = self._launch_log_cli()
         self.assertEqual(code, 0, error)
         self.assertEqual(json.loads(output)['branch'], branch)
         self.assertEqual(git('-C', 'vendor', 'rev-parse', 'HEAD'), recorded)
         self.assertEqual(user_file.read_text(), 'keep me')
         self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
+
+    def _log_branch_origin(self):
+        journal = self._log_mode()
+        self.s['inventory']['builders'] = []
+        remote = str(Path(self.slot).parent / 'origin.git')
+
+        def git(*args):
+            return launcher.run(['git', '-c', 'user.name=Fleet tests',
+                                 '-c', 'user.email=test@example.invalid', *args], self.slot).strip()
+
+        git('switch', '-c', 'main')
+        git('add', 'RULES.md')
+        git('commit', '-m', 'main')
+        git('clone', '--bare', self.slot, remote)
+        git('remote', 'add', 'origin', remote)
+        return git, journal, remote
+
+    def test_log_launch_refuses_unowned_published_branch_before_checkout_or_dispatch(self):
+        git, journal, _ = self._log_branch_origin()
+        seed = journal.read_bytes()
+        branch = 'task-123-test'
+        suffix = branch + '-2'
+        main = git('rev-parse', 'HEAD')
+        git('config', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/main')
+        user_file = Path(self.slot) / 'local notes'
+        user_file.write_bytes(b'preserve\x00me')
+
+        def assert_refused(reason, *, github=None, check_origin=False):
+            head = git('symbolic-ref', 'HEAD')
+            local = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads/')
+            published = git('ls-remote', '--heads', 'origin')
+            code, _, error = self._launch_log_cli(github=github, check_origin=check_origin)
+            self.assertEqual(code, 2, error)
+            self.assertIn(reason, error)
+            self.assertEqual(git('symbolic-ref', 'HEAD'), head)
+            self.assertEqual(git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads/'), local)
+            self.assertEqual(git('ls-remote', '--heads', 'origin'), published)
+            self.assertEqual(user_file.read_bytes(), b'preserve\x00me')
+            self.assertEqual(journal.read_bytes(), seed)
+            self.assertEqual((self.sent, self.created), ([], 0))
+
+        assert_refused('requires a canonical GitHub fetch URL', check_origin=True)
+        git('push', 'origin', f'main:refs/heads/{branch}', f'main:refs/heads/{suffix}')
+        self.assertEqual(git('for-each-ref', 'refs/remotes/origin/' + branch), '')
+        with self.subTest(case='remote-only, omitted by fetch'):
+            assert_refused(f'{branch} already exists on origin')
+        def historical_merge(c, *args):
+            return [{'number': 1, 'headRefOid': main}] if args[args.index('--head') + 1] == branch else []
+
+        with self.subTest(case='published suffix after exact merged head'):
+            assert_refused(f'{suffix} already exists on origin', github=historical_merge)
+        git('switch', '-c', branch)
+        with self.subTest(case='current published branch at main'):
+            assert_refused(f'{branch} already exists on origin')
+        git('switch', 'main')
+        with self.subTest(case='published branch with matching local and remote tips'):
+            assert_refused(f'{branch} already exists on origin')
+        git('switch', '-c', 'fixture-source')
+        git('commit', '--allow-empty', '-m', 'published task commit')
+        published = git('rev-parse', 'HEAD')
+        git('push', 'origin', f'HEAD:refs/heads/{branch}')
+        git('switch', 'main')
+        with self.subTest(case='remote has newer work than the historical merge'):
+            assert_refused(f'{branch} already exists on origin', github=historical_merge)
+        git('switch', branch)
+        git('commit', '--allow-empty', '-m', 'different local task commit')
+        git('switch', 'main')
+        with self.subTest(case='local branch diverges'):
+            assert_refused(f'{branch} already exists on origin')
+        git('switch', branch)
+        with self.subTest(case='current published branch with local work'):
+            assert_refused(f'{branch} already exists on origin')
+        def recorded_merges(c, *args):
+            tip = {branch: published, suffix: main}.get(args[args.index('--head') + 1])
+            return [{'number': 1, 'headRefOid': tip}] if tip else []
+
+        with self.subTest(case='current historical merged branch'):
+            assert_refused(f'{branch} was already merged', github=recorded_merges)
+        git('switch', 'main')
+        code, output, error = self._launch_log_cli(github=recorded_merges)
+        self.assertEqual(code, 0, error)
+        self.assertEqual(json.loads(output)['branch'], branch + '-3')
+        self.assertEqual(git('rev-parse', 'HEAD'), git('rev-parse', 'main'))
+
+    def test_log_launch_reuses_only_an_unpublished_main_tip(self):
+        git, journal, remote = self._log_branch_origin()
+        seed = journal.read_bytes()
+        branch = 'task-123-test'
+        main = git('rev-parse', 'HEAD')
+        git('switch', '-c', branch)
+        git('commit', '--allow-empty', '-m', 'unpublished task commit')
+        wip = git('rev-parse', 'HEAD')
+
+        def assert_refused(reason):
+            before = (git('symbolic-ref', 'HEAD'), git('rev-parse', branch))
+            code, _, error = self._launch_log_cli()
+            self.assertEqual(code, 2, error)
+            self.assertIn(reason, error)
+            self.assertEqual((git('symbolic-ref', 'HEAD'), git('rev-parse', branch)), before)
+            self.assertEqual(journal.read_bytes(), seed)
+            self.assertEqual((self.sent, self.created), ([], 0))
+
+        assert_refused('is not at live origin main')
+        git('switch', 'main')
+        assert_refused('is not at live origin main')
+        self.assertEqual(git('rev-parse', branch), wip)
+        git('switch', '-c', branch + '-prepared', main)
+        git('remote', 'set-url', 'origin', remote + '.missing')
+        assert_refused('cannot verify exact origin heads')
+        git('remote', 'set-url', 'origin', remote)
+        run = launcher.run
+
+        def malformed(argv, *args, **kwargs):
+            if argv[:2] == ['git', 'ls-remote']:
+                return f'{main}\trefs/heads/main\ninvalid row\n'
+            return run(argv, *args, **kwargs)
+
+        with patch.object(launcher, 'run', side_effect=malformed):
+            assert_refused('cannot verify exact origin heads')
+        code, output, error = self._launch_log_cli()
+        self.assertEqual(code, 0, error)
+        self.assertEqual(json.loads(output)['branch'], branch + '-prepared')
+        self.assertEqual(git('rev-parse', 'HEAD'), main)
+        self.assertEqual(git('rev-parse', branch), wip)
+
+    def test_log_launch_does_not_take_an_unpublished_branch_checked_out_elsewhere(self):
+        git, journal, _ = self._log_branch_origin()
+        seed = journal.read_bytes()
+        branch = 'task-123-test'
+        git('branch', branch)
+        main = git('rev-parse', 'HEAD')
+        slot = Path(self.slot)
+        link_scratch_git_directory(slot, slot.parent)
+        # Simulate the primary checkout owning the candidate, without adding a worktree.
+        (slot.parent / 'common.git/HEAD').write_text(f'ref: refs/heads/{branch}\n')
+
+        code, _, error = self._launch_log_cli()
+        self.assertEqual(code, 2, error)
+        self.assertIn('task branch is checked out in another worktree', error)
+        self.assertEqual(git('symbolic-ref', 'HEAD'), 'refs/heads/main')
+        self.assertEqual(git('rev-parse', branch), main)
+        self.assertEqual(journal.read_bytes(), seed)
+        self.assertEqual((self.sent, self.created), ([], 0))
+
+        (slot.parent / 'common.git/HEAD').write_text(main + '\n')
+        code, output, error = self._launch_log_cli()
+        self.assertEqual(code, 0, error)
+        self.assertEqual(json.loads(output)['branch'], branch)
+        self.assertEqual(git('rev-parse', 'HEAD'), main)
+
+    def test_log_launch_checks_reused_tip_after_a_successful_checkout_hook(self):
+        git, journal, _ = self._log_branch_origin()
+        seed = journal.read_bytes()
+        branch = 'task-123-test'
+        main = git('rev-parse', 'HEAD')
+        git('branch', branch)
+        hook = Path(self.slot) / '.git/hooks/post-checkout'
+        hook.write_text('#!/bin/sh\nexec git -c user.name=Fixture -c user.email=fixture@example.invalid '
+                        'commit --quiet --allow-empty -m "hook changes the branch tip"\n')
+        hook.chmod(0o755)
+        code, _, error = self._launch_log_cli()
+        self.assertEqual(code, 2, error)
+        self.assertIn(f'existing task branch {branch} changed during checkout', error)
+        self.assertEqual(git('branch', '--show-current'), branch)
+        self.assertEqual(git('rev-parse', 'HEAD^'), main)
+        self.assertEqual(git('status', '--porcelain'), '')
+        self.assertEqual(journal.read_bytes(), seed)
+        self.assertEqual((self.sent, self.created), ([], 0))
 
     def test_log_launch_cli_revalidates_ordinary_checkout_before_dispatch(self):
         journal = self._log_mode()
@@ -2222,15 +2395,15 @@ class BranchPreparationTests(unittest.TestCase):
 
     def test_log_task_checkout_preserves_special_files_in_replaced_directory(self):
         self.c['lane_log'] = 'log'
-        branch = 'task-123-fix-branch'
-        self.git('switch', '-c', branch)
+        self.enterContext(patch.object(launcher, '_check_launch_origin'))  # Local bare origin.
+        self.git('branch', 'lane')
         cache = self.slot / 'cache'
         cache.write_text('target content')
         self.git('add', 'cache')
         self.git('commit', '-m', 'track cache as a file')
         target = self.git('rev-parse', 'HEAD')
-        self.git('push', 'origin', 'HEAD')
-        self.git('switch', 'main')
+        self.git('push', 'origin', 'main')
+        self.git('switch', 'lane')
         (self.slot / '.git/info/exclude').write_text('cache/\n')
         cache.mkdir()
         pipe = cache / 'user-pipe'
@@ -2243,12 +2416,12 @@ class BranchPreparationTests(unittest.TestCase):
                 with self.subTest(path=path.name, dry_run=dry_run):
                     with self.assertRaisesRegex(ValueError, f"would overwrite.*'cache/{path.name}'"):
                         self.prepare(dry_run=dry_run)
-                    self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
+                    self.assertEqual(self.git('branch', '--show-current').strip(), 'lane')
                     self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
                     self.assertTrue(path.is_fifo() if path == pipe else path.is_dir())
             path.rename(self.root / path.name)
         cache.rmdir()
-        self.assertEqual(self.prepare(), branch)
+        self.assertEqual(self.prepare(), 'task-123-fix-branch')
         self.assertEqual(self.git('rev-parse', 'HEAD'), target)
         self.assertTrue((self.root / pipe.name).is_fifo())
         self.assertTrue((self.root / empty.name).is_dir())
@@ -2648,6 +2821,7 @@ class BranchPreparationTests(unittest.TestCase):
         self.assertEqual(self.git('branch', '--show-current').strip(), 'task-123-fix-branch')
 
     def test_new_branch_uses_tracking_main_despite_short_tags(self):
+        self.enterContext(patch.object(launcher, '_check_launch_origin'))  # Local bare origin.
         # Push by URL so the lane tracking ref stays stale until preparation fetches.
         (self.slot / 'rules').write_text('instructions')
         self.git('add', 'rules')
@@ -2717,7 +2891,7 @@ class BranchPreparationTests(unittest.TestCase):
 
     def plan_piece(self, *, retired=False):
         # These branch/pin tests use a local transport; restart tests exercise URL validation.
-        self.enterContext(patch.object(launcher, '_check_next_piece_origin'))
+        self.enterContext(patch.object(launcher, '_check_launch_origin'))
         self.git('switch', '-c', 'task-123-previous')
         state.write(self.c, 'launches', {str(self.slot): {'id': '100', 'ref': 'TASK-123'}})
         piece = 'task-123-piece-100'

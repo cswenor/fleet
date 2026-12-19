@@ -47,9 +47,10 @@ Observable acceptance: real CLI/service/browser scenario, failure boundaries,
 independent read-only unadvised Sol review then final-head green CI, small PR.
 ```
 
-Same-ref recovery (last launch or branch ref matches) preserves the branch and
-committed WIP without fetching or switching. Published next pieces start on
-fresh branches; [legacy PARK recovery](retire-builders.md#guarded-retirement)
+A task ref in the checkout's name does not authorize log-mode recovery. Use
+[recorded PARK resume or merged continuation](../design/lane-event-log.md#disposable-log-mode-retire-and-launch).
+Historical same-ref recovery preserves the branch and committed WIP without
+fetching or switching; [legacy PARK recovery](retire-builders.md#guarded-retirement)
 requires the receipt branch. Tracked/staged changes withhold launch. Fleet
 preserves untracked files, lists the first 50 and total count in the receipt,
 and protects them in the builder prompt. Branch switches refuse conflicting
@@ -62,10 +63,11 @@ Ordinary checkout and no-switch recovery refuse inherited Git repository/index
 overrides. No-switch recovery allows `core.worktree` only when it resolves to
 the configured lane; ordinary checkout requires it unset. See
 [checkout refusal and recovery](../ROADMAP.md#task-503-checkout-guard).
-Fetch-only Git environment allowlist: `GIT_SSH_COMMAND`, `GIT_SSH`, `GIT_SSH_VARIANT`, `GIT_ASKPASS`, `SSH_ASKPASS`, `GIT_TERMINAL_PROMPT`.
-Use a full, nonsparse Git clone for each lane. The effective `origin` fetch
-URL (`git remote get-url origin`) must name the configured GitHub.com
-repository. Do not define a fetch group named `origin` (`remotes.origin`):
+Git transport environment allowlist: `GIT_SSH_COMMAND`, `GIT_SSH`, `GIT_SSH_VARIANT`, `GIT_ASKPASS`, `SSH_ASKPASS`, `GIT_TERMINAL_PROMPT`.
+Use a full, nonsparse Git clone for each lane. Ordinary log-mode launch
+requires the effective `origin` fetch URL and exactly one `origin` push URL
+to name the configured GitHub.com repository, using `https://github.com/`
+or `git@github.com:`. Do not define a fetch group named `origin` (`remotes.origin`):
 Git can select that group instead of the remote when Fleet fetches.
 Before ordinary different-ref preparation, check `git config --get-all remote.origin.fetch`.
 The refspecs must map `refs/heads/main` to `refs/remotes/origin/main`, with no
@@ -74,25 +76,25 @@ negative refspec excluding `main`. The default clone mapping
 can leave `origin/main` stale and Fleet can create a task branch from it.
 Correct the lane's mapping before launch, when no Fleet command is running.
 These are operator requirements, not launcher checks.
-Different-ref launch fetches origin, refuses detached or unpushed work, and prepares
-`task-<n>-<title-slug>` from `refs/remotes/origin/main` (or reuses
-the exact pushed unmerged local branch). A task branch that exists only on
-origin requires manual preparation in a verified idle slot. Check the target
-for collisions with local entries, including ignored files, FIFOs and empty
-directories, and move conflicts aside. Then run
-`git switch --no-overwrite-ignore -c BRANCH --track refs/remotes/origin/BRANCH`
-with the reported branch name in both places, then rerun `fleet launch`.
-Merged names are preserved with numeric
-suffixes for new pieces. No stash/reset/clean. Branch, prompt and launch receipt
-agree before builder input. Keep OLD's branch intact until restart verifies exit.
+Different-ref launch fetches origin, refuses detached or unpushed work and
+prepares `task-<n>-<title-slug>` from `refs/remotes/origin/main`. Log-mode
+launch checks origin directly, refusing published names even when not tracked
+locally, checked out, or suffixed. It reuses unpublished branches only at
+live `main`. Skip a merged name with a numeric suffix only if origin has
+no head for it or still advertises the exact merged PR head. Launch from
+a checked-out merged task branch refuses. Main reconciles the branch and
+any PR; creating a local tracking branch is not recovery.
+Ownership refusal precedes Fleet's checkout, branch creation and reservation.
+`before_launch` still runs before branch preparation; fetch may refresh tracking
+refs. No stash/reset/clean. The prompt and receipt name the prepared branch.
 Do not run Git commands or edit files in a lane worktree while `fleet launch`,
 `fleet restart`, or `fleet retire` runs. Violations are out of contract and
 classified as FOLLOW-UP in review.
 
 During those commands, keep the lane's remotes and other shared Git
-configuration unchanged from every checkout. If a sibling fetch discovers a
-task branch after branch selection, Fleet may still start the local branch
-from main. A non-fast-forward push is rejected; reconcile without force-pushing.
+configuration unchanged from every checkout. The origin check is a point-in-time
+observation, not a reservation on GitHub. If a branch appears after selection,
+reconcile before pushing; never force-push to take over the name.
 For a finished idle builder, prefer [guarded `fleet restart`](retire-builders.md#guarded-retirement) over manual
 `/exit`: it verifies publication, exact session binding and idle evidence before
 one exit, then verifies the shell before fresh launch. Unknown/working/dialog
