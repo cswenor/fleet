@@ -40,9 +40,10 @@ jobs:
         if: steps.scope.outputs.docs_only == 'true'
         run: python -m unittest tests/test_instruction_docs.py tests/test_review_recipe.py -v
       - if: steps.scope.outputs.docs_only != 'true'
-        run: pip install .
-      - if: steps.scope.outputs.docs_only != 'true'
-        run: python -m unittest discover -s tests -v
+        run: pip install '.[test]'
+      - name: Run unit tests in parallel
+        if: steps.scope.outputs.docs_only != 'true'
+        run: python -m pytest -n 3 --dist loadfile tests
       - if: steps.scope.outputs.docs_only != 'true'
         run: fleet --help
 
@@ -58,6 +59,7 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: pyproject.toml
-      - run: pip install .
-      - run: python -m unittest discover -s tests -v
+      - run: pip install '.[test]'
+      - name: Run unit tests in parallel
+        run: python -m pytest -n 3 --dist loadfile tests
       - run: fleet --help
