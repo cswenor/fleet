@@ -246,14 +246,13 @@ bound to its producer and visibly no bypass. Outside native queue mode also requ
 App-bound `codex-review`; queue mode omits it because it is not published on synthetic
 heads and exact-head App APPROVE already requires passing review. Required CI must
 trigger on `merge_group`; `ruleset --dry-run` gives best-effort readable-workflow warnings.
-Enable `review_bot.ruleset.merge_queue: true` or a queue-parameter mapping for native
-queue publication; defaults ALLGREEN/build5/merge5/min1/wait0/timeout120, with the
+For live queue changes (including enablement and rollback), follow
+[policy maintenance](https://github.com/cswenor/fleet/blob/main/docs/main/auto-merge.md#preserve-pr-holds-during-policy-maintenance)
+for both release modes. Enable `review_bot.ruleset.merge_queue: true` or a
+queue-parameter mapping; defaults ALLGREEN/build5/merge5/min1/wait0/timeout120, with the
 merge method from `publication.merge_method`. Dry-run exposes effective values;
 live protection must match. See the [Main runbook](https://github.com/cswenor/fleet/blob/main/docs/MAIN.md#native-merge-queue)
 for API ranges.
-For rollback or live policy edits, follow
-[policy maintenance](https://github.com/cswenor/fleet/blob/main/docs/main/auto-merge.md#preserve-pr-holds-during-policy-maintenance),
-including Main's pause for both release modes.
 Plan human approval count 0:
 the read-only Review App's APPROVE does not satisfy GitHub's ordinary count;
 `app-approval` is the exact-head approval authority.

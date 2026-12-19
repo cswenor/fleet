@@ -3,9 +3,11 @@
 ### Review Bot Apps, pins and live protection
 
 Installation is separate from owner-approved rollout. Keep publication manual
-while bootstrapping. GitHub private-repository ruleset capability, public HTTPS
-webhook ingress and operator authorization are prerequisites, not inferred from
-committed workflows. HTTP403 is a blocker, never evidence that no rules exist.
+while bootstrapping. For an already publishing project, follow
+[policy maintenance](auto-merge.md#preserve-pr-holds-during-policy-maintenance)
+before editing live protection or publication settings. GitHub private-repository
+ruleset capability, public HTTPS webhook ingress and operator authorization are
+prerequisites. HTTP403 is a blocker, never evidence that no rules exist.
 
 The private project config and App environments must be owned, regular 0600
 files in owned 0700 directories **outside every Git checkout**. `openssl` is

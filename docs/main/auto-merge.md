@@ -192,6 +192,10 @@ blocks the edit or resume. Keep publication paused until reconciled.
 
 ### Native merge queue
 
+On a live publishing project, follow
+[policy maintenance](#preserve-pr-holds-during-policy-maintenance) before
+enabling the queue, changing its settings or applying other live changes here.
+
 Use `review_bot.ruleset.merge_queue: true` when concurrent merges cause strict
 up-to-date-head (`BEHIND`) churn. GitHub tests a synthetic head against the latest
 base instead of repeatedly merging main into every PR and triggering full review.
