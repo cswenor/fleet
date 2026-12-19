@@ -134,6 +134,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-577:** Plain `fleet status` lists merge-group runs that require action,
+even when Fleet cannot identify their PRs. JSON status and PR-scoped `watch-pr`
+are unchanged.
+
 **TASK-597:** The full Fleet unit suite runs across three workers in Ubuntu
 and macOS CI and uses the same [local command](../README.md#development).
 The required check names, focused documentation checks, and macOS push-only
