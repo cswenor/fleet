@@ -1646,12 +1646,19 @@ class RestartTests(unittest.TestCase):
                 self.assertNotIn('INDEPENDENT REVIEW GATE', text)
                 policy = text.split('PUBLICATION POLICY — auto_merge', 1)[1]
                 self.assertIn('does not override the pinned target review policy on reviewer choice or arming order', policy)
-                self.assertIn('explicitly adopts the configured Review App as sole reviewer', policy)
+                self.assertIn('explicitly adopts the configured Review App as sole reviewer.', policy)
                 self.assertIn('If that binding is missing or unclear, do not request arming', policy)
                 self.assertIn('do not run a local independent review or post a local verdict', policy)
-                self.assertIn('When ready to publish, push the current head. Immediately send', policy)
-                self.assertIn('--kind release_ready --pr N --head FULL_SHA "pinned target policy citation for App-only review" to ask Main to arm', policy)
-                self.assertIn('Do not wait for CI or the configured Review App to finish before sending.', policy)
+                self.assertIn(
+                    'When ready to publish, push the current head. After required CI is green on the exact '
+                    'head and the configured Review App has approved that head, send fleet --config CONFIG '
+                    'thread report TASK-123 --kind release_ready --pr N --head FULL_SHA '
+                    '"pinned target policy citation for App-only review" to ask Main to arm', policy)
+                self.assertIn(
+                    'If the pinned target review policy explicitly permits earlier arming, send the '
+                    'report after pushing without waiting for CI/App completion and cite that permission.', policy)
+                self.assertNotIn('Do not wait for CI or the configured Review App to finish before sending.', policy)
+                self.assertNotIn('Pending CI/App gates are expected when arming', policy)
                 self.assertRegex(policy, r'Main verifies the live PR/head and pinned policy binding for App-only review and no hold or veto, then runs .*review-bot arm N --head FULL_SHA')
                 self.assertIn("configured Review App's exact-head APPROVE", policy)
                 self.assertIn('producer-bound required CI before actual merge', policy)

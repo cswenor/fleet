@@ -1390,16 +1390,20 @@ Before publishing, requesting RELEASE or arming, require a verdict allowed both 
             )
             if release == 'none':
                 if app_only:
-                    before_report = '''Before requesting arming, verify that the pinned target policy explicitly adopts the configured Review App as sole reviewer and permits arming before CI/App completion. If that binding is missing or unclear, do not request arming; ask Main to reconcile the policy and configuration. Under the confirmed App-only policy, do not run a local independent review or post a local verdict. When ready to publish, push the current head.'''
+                    before_report = '''Before requesting arming, verify that the pinned target policy explicitly adopts the configured Review App as sole reviewer. If that binding is missing or unclear, do not request arming; ask Main to reconcile the policy and configuration. Under the confirmed App-only policy, do not run a local independent review or post a local verdict. When ready to publish, push the current head.'''
+                    report_when = 'After required CI is green on the exact head and the configured Review App has approved that head, send'
+                    early_arming = ' If the pinned target review policy explicitly permits earlier arming, send the report after pushing without waiting for CI/App completion and cite that permission.'
                     evidence = 'live PR/head and pinned policy binding for App-only review'
                 else:
                     before_report = f'After independent review of the final current head, post its {verdict} with the full exact head SHA on the PR.'
+                    report_when = 'Immediately send'
+                    early_arming = ' Do not wait for CI or the configured Review App to finish before sending. Pending CI/App gates are expected when arming.'
                     evidence = 'posted exact-head verdict'
                 receipt = 'PR/head and pinned policy evidence' if app_only else 'PR/head and verdict evidence'
                 report_evidence = 'pinned target policy citation for App-only review' if app_only else 'evidence'
-                release_policy = f'''{before_report} Immediately send fleet --config CONFIG thread report {ref} --kind release_ready --pr N --head FULL_SHA "{report_evidence}" to ask Main to arm; await its reply in that thread. Do not wait for CI or the configured Review App to finish before sending. This requests arming, not RELEASE.
+                release_policy = f'''{before_report} {report_when} fleet --config CONFIG thread report {ref} --kind release_ready --pr N --head FULL_SHA "{report_evidence}" to ask Main to arm; await its reply in that thread.{early_arming} This requests arming, not RELEASE.
 Main verifies the {evidence} and no hold or veto, then runs {arm_command} with operator protection-read access. Builders do not arm or obtain operator credentials. Main replies with the observed native state and arming actor; record them on Pad with {receipt}.
-GitHub still requires the configured Review App's exact-head APPROVE, App-bound app-approval (plus codex-review outside native queue mode), and producer-bound required CI before actual merge. Pending CI/App gates are expected when arming; arming is not approval. Never alter the hold label or bypass required rules.'''
+GitHub still requires the configured Review App's exact-head APPROVE, App-bound app-approval (plus codex-review outside native queue mode), and producer-bound required CI before actual merge. Arming is not approval. Never alter the hold label or bypass required rules.'''
             else:
                 release_policy = f'''After independent review{accepted} and green CI, send the typed fleet --config CONFIG thread report {ref} --kind release_ready --pr N --head FULL_SHA "evidence" for the exact PR and full current head SHA; wait for Main's decision in that native thread. Generic checks_conclusion is never proof of eligibility.
 Main must verify the configured GitHub App's successful check on the exact current head and its exact-head APPROVE evidence, green required CI, and no configured hold label or veto. Only Main may issue RELEASE for that exact PR/head; MERGE GO is not authorization in this mode.
