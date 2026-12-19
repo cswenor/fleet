@@ -5,6 +5,18 @@ from fleet import snapshot
 
 
 class MainStatusTests(unittest.TestCase):
+    def test_action_required_merge_group_is_visible_without_pr_membership(self):
+        result = snapshot.render({
+            'repo': 'owner/project', 'errors': [],
+            'github': {'merge_group_runs': [
+                {'id': 42, 'conclusion': 'action_required', 'status': 'completed',
+                 'url': 'https://github.com/owner/project/actions/runs/42',
+                 'prs': [], 'membership_complete': False},
+            ]},
+        })
+        self.assertIn('  group 42 action_required https://github.com/owner/project/actions/runs/42',
+                      result.splitlines())
+
     def test_expected_scratch_and_unmatched_stray_are_distinct(self):
         result = snapshot.render({
             'repo': 'owner/project', 'errors': [],

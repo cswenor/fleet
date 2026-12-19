@@ -306,7 +306,7 @@ def render(s):
             lines.append(f"  #{p['number']} {p.get('title') or 'title unavailable'} merged in {duration(p['time_to_merge_seconds'])}")
     lines.append('Merge queue: ' + ', '.join(f"#{x['pullRequest']['number']}:{x['state']}" for x in g.get('merge_queue', [])))
     for r in g.get('merge_group_runs', []):
-        if r['conclusion'] in ('failure', 'cancelled', 'timed_out'):
+        if r['conclusion'] in ('failure', 'cancelled', 'timed_out', 'action_required'):
             lines.append(f"  group {r['id']} {r['conclusion']} {r['url']}")
     if lanes := s.get('lane_log'):
         lines.append(f"Lane log: {lanes['occupied']}/{lanes['capacity']} occupied (known)")
