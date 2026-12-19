@@ -364,7 +364,8 @@ class ReviewOriginTests(unittest.TestCase):
                     self.assertIn('Withhold publication', result.stderr)
 
     def check_publication(self, consumer, env, artifacts, review_input, newer):
-        guard = self.recipe_block(consumer / MANUAL_MERGE, 'bash')
+        recipe = consumer / MANUAL_MERGE
+        guard = self.recipe_block(recipe, 'bash')
         target = review_input['target_sha']
         head = review_input['head_sha']
         env.update(REVIEW_DIR=str(artifacts), GATED_HEAD=head, GATED_BASE=target,
@@ -375,20 +376,31 @@ class ReviewOriginTests(unittest.TestCase):
         cli = r'''gh() {
   case "$1 $2" in
     'api --hostname')
-      test "$GH_HOST/$*" = "github.com/api --hostname github.com --method PUT repos/owner/project/pulls/1/merge -f sha=$GATED_HEAD -f merge_method=squash" ||
-        return 99
-      printf '%s\n' "$MERGE_RESPONSE"
-      return "$MERGE_EXIT" ;;
+      case "$GH_HOST/$*" in
+        'github.com/api --hostname github.com repos/owner/project/pulls/1 --jq .base.ref')
+          test -f "$PREFLIGHT_SEEN" || return 99
+          printf '%s\n' "$WAIVER_TARGET"
+          return "$WAIVER_LOOKUP_EXIT" ;;
+        "github.com/api --hostname github.com --method PUT repos/owner/project/pulls/1/merge -f sha=$GATED_HEAD -f merge_method=squash")
+          : > "$MERGE_ATTEMPT" || return 99
+          printf '%s\n' "$MERGE_RESPONSE"
+          return "$MERGE_EXIT" ;;
+        *) return 99 ;;
+      esac ;;
     'api graphql')
       test "$GH_HOST/$1 $2 $3 $4 $5 $6 $7 $8 $9 ${10}" = \
         'github.com/api graphql --hostname github.com -f owner=owner -f name=project -F pr=1' ||
         return 99
+      : > "$PREFLIGHT_SEEN" || return 99
       printf '%s\n' "$LIVE_PR" ;;
     *) return 99 ;;
   esac
 }
 '''
-        block = cli + guard
+        merge_attempt = artifacts / 'merge-attempt'
+        preflight_seen = artifacts / 'preflight-seen'
+        env.update(MERGE_ATTEMPT=str(merge_attempt), PREFLIGHT_SEEN=str(preflight_seen))
+        block = cli + guard + '\n' + self.recipe_block(recipe, 'bash', 2)
         pr = {'url': 'https://github.com/owner/project/pull/1', 'headRefOid': head,
               'baseRef': {'name': 'main', 'target': {'oid': target}}}
         cases = (
@@ -433,6 +445,24 @@ class ReviewOriginTests(unittest.TestCase):
                                         capture_output=True, text=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, '')
+
+        waiver = cli + guard + '\n' + self.recipe_block(recipe, 'bash', 3)
+        for live_base, lookup_exit, merges in (('main', '0', True), ('release', '0', False),
+                                               ('main', '1', False)):
+            with self.subTest(waiver_target=live_base, lookup_exit=lookup_exit):
+                merge_attempt.unlink(missing_ok=True)
+                preflight_seen.unlink(missing_ok=True)
+                # The preflight still sees main at the approved tip; only the later branch read changes.
+                result = subprocess.run(
+                    ['bash', '-c', waiver], cwd=consumer,
+                    env=env | {'LIVE_PR': json.dumps(pr), 'WAIVER_TARGET': live_base,
+                               'WAIVER_LOOKUP_EXIT': lookup_exit,
+                               'MERGE_RESPONSE': '{"merged":true}', 'MERGE_EXIT': '0'},
+                    capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0 if merges else 1, result.stderr)
+                self.assertEqual(merge_attempt.exists(), merges)
+                if not merges:
+                    self.assertIn('Withhold waiver', result.stderr)
 
     @staticmethod
     def recipe_block(path, language, index=1):

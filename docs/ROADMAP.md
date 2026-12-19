@@ -162,6 +162,11 @@ backlog ref on the PR and Pad, and rechecks it before the existing guarded
 merge. Consumer adoption is
 Main-owned. Fleet and bot repositories keep their existing gates and Hestia route.
 
+**TASK-618:** The Main waiver rechecks the authorized PR base branch after
+preflight and refuses before sending the merge if the branch differs or cannot
+be confirmed. GitHub does not atomically enforce the base branch on merge.
+Ordinary manual publication is unchanged.
+
 **TASK-577:** Plain `fleet status` lists merge-group runs that require action,
 even when Fleet cannot identify their PRs. JSON status and PR-scoped `watch-pr`
 are unchanged.

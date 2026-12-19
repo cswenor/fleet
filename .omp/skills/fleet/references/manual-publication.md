@@ -7,9 +7,8 @@ is a separate authorization, not a GO for the builder. Both records identify the
 repository, PR, head, target branch, target commit and reviewer session.
 Use the guard from the pinned target, not the candidate.
 GitHub uses the repository and PR to identify the request and enforces the
-expected head at merge time. The target branch and commit are checked only by
-the preflight immediately before the merge; a retarget or target advance can
-still occur between those steps. Fleet itself uses its
+expected head at merge time. The target branch and commit are checked before
+the merge, not atomically with it. Fleet itself uses its
 [project-specific GO and merge procedure](https://github.com/cswenor/fleet/blob/main/docs/main/auto-merge.md#fleet-manual-publication).
 
 In Bash, set `REVIEW_DIR` to the verified review's private artifact directory.
@@ -22,8 +21,8 @@ The guard checks the recorded branch and commit against the live target and
 requires the target commit to be an ancestor of the recorded PR head. Those
 checks are preflight only; the merge request sends only the expected head.
 
-Run the guard and synchronous merge together, with no intervening work. Use the
-project's configured `merge_method` in place of `squash` if different.
+Load these functions from the pinned target. Use the project's configured
+`merge_method` in place of `squash` if different.
 
 ```bash
 check_manual_pr() {
@@ -56,10 +55,19 @@ check_manual_pr() {
   }
 }
 
-check_manual_pr &&
+merge_manual_pr() {
+  local merged
   merged=$(GH_HOST=github.com gh api --hostname github.com --method PUT \
     "repos/$REVIEW_REPO/pulls/$PR_NUMBER/merge" -f sha="$GATED_HEAD" -f merge_method=squash) &&
   jq -e 'if .merged == true then . else error(.message // "GitHub did not confirm a merge") end' <<< "$merged"
+}
+```
+
+For an ordinary merge, run the guard and synchronous merge together with no
+intervening work. For a Main waiver, use the separate invocation below.
+
+```bash
+check_manual_pr && merge_manual_pr
 ```
 
 `gh api` uses `--hostname` and an explicit repository in the query or API path,
@@ -123,10 +131,24 @@ Waived findings: finding, rationale for accepting it, and Pad backlog ref for ea
 ```
 
 Keep the actual verdict and review evidence unchanged. Main alone takes the
-guard inputs from this record and runs the same synchronous preflight and merge
-above. Verify the resulting merge. The guard checks identity and live base/head,
-not the waiver rationale, review completeness, CI or protection; Main checks
-those before running it. Strict protection does not atomically pin the target
-branch or tip. A changed head or target invalidates the record. The builder keeps
-watching for the observed merge, never self-merges on the waiver, and never
-reuses the record for an ordinary GO, RELEASE or arming.
+guard inputs from this record. After verifying the waiver and rechecking strict
+protection, run this sequence with no intervening work. It reads the live base
+branch again after preflight, so a retarget already visible to GitHub stops the
+waiver even when both branches have the same tip.
+
+```bash
+check_manual_pr &&
+  { waiver_target=$(GH_HOST=github.com gh api --hostname github.com \
+      "repos/$REVIEW_REPO/pulls/$PR_NUMBER" --jq '.base.ref') &&
+    test "$waiver_target" = "$GATED_TARGET" || {
+      printf '%s\n' 'Withhold waiver: could not confirm the authorized PR target immediately before merge.' >&2
+      false
+    }; } &&
+  merge_manual_pr
+```
+
+Verify the resulting merge. The final read is not atomic with the merge: the
+merge endpoint can match the head SHA but not the base branch, so a retarget
+after that read is still possible. A changed head or target invalidates the
+record. The builder keeps watching for the observed merge, never self-merges on
+the waiver, and never reuses the record for an ordinary GO, RELEASE or arming.
