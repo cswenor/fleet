@@ -74,6 +74,11 @@ spellings. `merge_method` defaults to `squash` and also accepts `merge` or
 ignored in manual mode. This does not install a bot, deploy anything or enable
 dispatch.
 
+Before editing [`publication.strict_required_checks`](../../.omp/skills/fleet/references/review-and-publication.md#opt-in-botnative-auto-merge-mode),
+pause new arming and approve deployments and let in-flight operations finish:
+they use the configuration loaded at startup. Editing config does not undo
+existing arming. Use hold and verify disarm/dequeue to suspend publication.
+
 `release: main` requires a local independent final-head verdict (`PASS` if
 `review.accepted_verdicts` is omitted). With `release: none`, omitting that key
 selects the configured Review App as sole reviewer; use this only when the
@@ -164,8 +169,10 @@ Required checks are producer-bound project CI plus Review App-bound `app-approva
 Do **not** require `codex-review` on queue heads: the bot does not publish it there.
 `app-approval` subsumes it because each member must retain a non-dismissed,
 exact-head Review App APPROVE, and the App issues APPROVE only after passing review.
-The App gate also checks hold/draft/Gate boxes. Human approval count stays 0,
-strict checks stay enabled and bypass actors stay empty.
+The App gate also checks hold/draft/Gate boxes. Human approval count stays 0
+and bypass actors stay empty. Required checks are strict unless the project
+opts out via `publication.strict_required_checks`; queue CI still runs on
+synthetic merge-group heads.
 
 Every required CI workflow must trigger on `merge_group` (normally alongside
 `pull_request`). Read-only `ruleset --dry-run` warns when a readable workflow's

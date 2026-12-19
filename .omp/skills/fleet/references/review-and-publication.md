@@ -248,6 +248,7 @@ trigger on `merge_group`; `ruleset --dry-run` gives best-effort readable-workflo
 `false` plans non-strict checks and accepts either explicit live setting. With
 live strictness off and no native queue, stale-base PRs can merge with green
 head-only CI; Review App approval still must match the exact head.
+[Quiesce arming and approve deploy before edits](https://github.com/cswenor/fleet/blob/main/docs/main/auto-merge.md#opt-in-native-auto-merge-publication).
 
 Enable `review_bot.ruleset.merge_queue: true` or a queue-parameter mapping for native
 queue publication; defaults ALLGREEN/build5/merge5/min1/wait0/timeout120, with the

@@ -132,10 +132,11 @@ Planning preserves unrelated protections and refuses ambiguous or multi-branch
 replacement and producer changes. The only approval-count downgrade is 1→0 on
 the explicitly selected `review_bot.ruleset.name` (default `fleet-review-bot`)
 with verified App-bound checks. Otherwise choose a separately named ruleset.
-Require strict, producer-bound project CI, `app-approval` bound to the Review
-App, `codex-review` outside queue mode, and no bypass. GitHub does not count
-the contents-read App toward human approval. Its `app-approval` check requires
-a non-dismissed exact-head App APPROVE, including each merge-group member.
+Require producer-bound CI, App-bound `app-approval` and (outside queue mode)
+`codex-review`, and no bypass. CI is strict by default; see
+[`publication.strict_required_checks`](../../.omp/skills/fleet/references/review-and-publication.md#opt-in-botnative-auto-merge-mode).
+GitHub does not count the contents-read App toward human approval.
+`app-approval` requires non-dismissed exact-head App APPROVE for each PR or queue member.
 Stale dismissal and last-push approval are unnecessary with count 0; other
 rulesets' human requirements remain. The ruleset receipt binds the diff, repo
 ID, Apps and pin. Apply revalidates trusted `main` inputs after App verification.
