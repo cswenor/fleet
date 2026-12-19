@@ -1409,8 +1409,9 @@ GitHub still requires the configured Review App's exact-head APPROVE, App-bound 
                 if app_only:
                     before_report = f'''{app_binding} Do not include a local reviewer session ID in the PR body, even if the footer asks for one. If the binding is missing or unclear, do not request RELEASE; ask Main to reconcile the policy and configuration. When ready to publish, push the current head.
 After required CI is green on the exact head and the configured Review App has approved that head,'''
-                    report_evidence = 'pinned target policy citation, exact-head CI and Review App approval evidence'
-                    main_review_check = 'Main must verify the pinned target policy binding for App-only review. '
+                    report_evidence = 'pinned target policy citation, exact-head CI and source-bound Review App review and approval evidence'
+                    main_review_check = ("Main must verify the App-only binding. Match the configured Review App's source-bound review evidence "
+                                         "to the live target tip and applicable policy; withhold RELEASE if the match is missing or stale. ")
                     renewed_gates = 'obtain fresh exact-head Review App approval, green required CI and Main RELEASE'
                 else:
                     before_report = f'After independent review{accepted} and green CI,'

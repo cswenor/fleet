@@ -213,25 +213,24 @@ the pinned policy explicitly adopting `publication.review_app` as sole reviewer
 
 - `main`: send `thread report REF --kind release_ready --pr N --head FULL_SHA
   "evidence"` after exact-head required CI and App approval (or local verdict
-  and green CI if configured). Await **RELEASE**. Main verifies the review path,
-  exact-head required CI, App check and APPROVE, and no hold/draft/Gate veto.
-  Wrong-App, stale/dismissed or unknown evidence blocks release.
+  and green CI if configured). Await **RELEASE**. Main matches source-bound
+  review to the live target tip and policy, verifies required CI and the App's
+  check and APPROVE on that head, and rules out hold/draft/Gate vetoes. Withhold
+  for missing, stale, dismissed or wrong-App evidence.
 - `none`: post the local verdict if configured, then report before CI/App
   completion. Otherwise wait for both on the exact head unless pinned policy
   permits earlier arming explicitly. Main verifies head, review path, timing
   and vetoes. Request arming, not RELEASE. GitHub enforces merge gates.
 
-Arm only with `fleet --config CONFIG review-bot arm N --head FULL_SHA` against
-`REVIEW_REPO`. Operator gh auth verifies live protection and bypass visibility;
-the separate Builder App arms using the configured merge method. Under `none`,
+Arm only via `fleet --config CONFIG review-bot arm N --head FULL_SHA` against
+`REVIEW_REPO`. Operator gh auth verifies protection and bypass visibility;
+the separate Builder App arms with the configured merge method. Under `none`,
 Main runs it; never give builders operator credentials. Unknown protection
-blocks launch/arming; no raw GitHub substitute. Record observed actor and
-PR/head on Pad, plus RELEASE for `main`; an unknown actor is not proof.
-Before **any push after arming**, the builder must disable auto-merge/dequeue and
-verify removal; unknown evidence blocks the push. Repeat the sequence only
-for a publication candidate, never a PARK/WIP push.
-Keep `watch-pr` armed through actual merge or closure; arming and queue
-entry never qualify as completion or retirement evidence.
+blocks launch/arming. Record observed actor and PR/head on Pad, plus RELEASE
+for `main`; an unknown actor is not proof. Before **any push after arming**,
+disarm/dequeue and verify removal or do not push. Repeat the sequence only for
+a publication candidate, never PARK/WIP. Keep `watch-pr` armed through merge or
+closure; arming and queue entry never prove completion or retirement.
 
 The optional generic [Fleet Review Bot](https://github.com/cswenor/fleet-review-bot)
 publishes `codex-review`, exact-head reviews and the App-owned `app-approval`

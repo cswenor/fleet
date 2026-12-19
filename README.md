@@ -107,9 +107,10 @@ review path.
   after green required CI and Review App approval on that head. Cite the pinned
   policy instead of posting a local verdict or session ID. With an explicit list,
   obtain the accepted local verdict and green CI before reporting. Main verifies
-  the review path, required current-head CI, the configured App's successful check
-  and exact-head APPROVE, and no hold/draft/veto before issuing **RELEASE** for
-  that PR/head. Only then may the authorized builder or Main arm auto-merge.
+  source-bound review against the live target policy, required current-head CI,
+  the configured App's successful check and exact-head APPROVE, and no
+  hold/draft/veto before issuing **RELEASE** for that PR/head. Only then may the
+  authorized builder or Main arm auto-merge.
 - `none`: with an explicit list, post the accepted local verdict and send the
   same exact-head report without waiting for CI/App completion. With App-only
   review, cite the pinned policy and wait for exact-head required CI and App

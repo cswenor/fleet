@@ -96,9 +96,14 @@ pinned policy and exact-head evidence, not a local verdict or session ID. With
 an explicit list, the builder obtains the accepted local verdict and green CI
 before reporting. For each request, Main checks:
 
-1. The cited pinned policy's App-only binding, or, with an explicit list, local
-   unadvised reviewer/session evidence and a final-head verdict allowed by the
-   current list and pinned policy.
+1. The cited App-only binding and the configured App's source-bound review
+   evidence for that head. Match the review's policy revision to the live
+   target tip and its applicable policy; Fleet Review Bot publishes this as
+   `policy.revision` in `codex-review` evidence. A green check or APPROVE alone
+   cannot prove this match. If it is missing or stale, withhold RELEASE until
+   the App reviews under the current target policy. With an explicit list,
+   verify local unadvised reviewer/session evidence and a final-head verdict
+   allowed by the current list and pinned policy.
 2. All required CI on the **current** PR head, not aggregate success alone.
 3. The configured Review App's successful check **and APPROVE review with that
    head's commit ID**. A same-named check from another App, stale-head approval,

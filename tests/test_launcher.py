@@ -1619,9 +1619,12 @@ class RestartTests(unittest.TestCase):
                     'After required CI is green on the exact head and the configured Review App has approved '
                     'that head, send the typed fleet --config CONFIG thread report TASK-123 '
                     '--kind release_ready --pr N --head FULL_SHA '
-                    '"pinned target policy citation, exact-head CI and Review App approval evidence"', policy)
+                    '"pinned target policy citation, exact-head CI and source-bound Review App review and '
+                    'approval evidence"', policy)
                 self.assertIn("wait for Main's decision in that native thread", policy)
-                self.assertIn('Main must verify the pinned target policy binding for App-only review.', policy)
+                self.assertIn("Match the configured Review App's source-bound review evidence to the live "
+                              "target tip and applicable policy; withhold RELEASE if the match is missing "
+                              "or stale.", policy)
                 self.assertIn('Only after that exact-head Main RELEASE', policy)
                 self.assertIn('review-bot arm N --head FULL_SHA', policy)
                 self.assertIn('Any push invalidates the release; obtain fresh exact-head Review App approval, '

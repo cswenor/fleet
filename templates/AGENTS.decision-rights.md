@@ -124,9 +124,9 @@ publication still requires exact-head Main GO.
 - `main`: with App-only review, wait for green required CI and App approval on
   the exact head. With an explicit list, obtain the local verdict and green CI.
   Send `thread report REF --kind release_ready --pr N --head FULL_SHA
-  "evidence"` and await exact-head **RELEASE**. Main verifies the review path,
-  required CI, configured App check and APPROVE on that head, and no hold/draft/veto.
-  Unknown, stale-head or wrong-App evidence cannot authorize release.
+  "evidence"` and await **RELEASE**. Main matches source-bound review to the live
+  target tip and policy, verifies required CI and the App check and APPROVE on
+  that head, and rules out hold/draft/veto. Withhold for unknown, stale or wrong-App evidence.
 - `none`: with a local verdict, post it and send the same report before CI/App
   completion. With App-only review, wait for both on the exact head unless the
   pinned policy explicitly permits earlier arming. Main verifies the head,
