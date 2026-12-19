@@ -211,9 +211,11 @@ class LaneCutoverTests(unittest.TestCase):
         proof = lanelog.read_snapshot(logged, self.left).evidence
         self.assertEqual(proof['disposition'], 'LEGACY-RELEASED')
         self.assertEqual((proof['proof']['pad_workspace'], proof['proof']['pad_ref']), ('test-space', 'TASK-9'))
-        self.assertTrue(lane_preview.supervise(logged, self.inventory)['lane_capacity_available'])
+        view, _ = lane_preview.supervise(logged, self.inventory, repo_id=None)
+        self.assertTrue(view['lane_capacity_available'])
         self.inventory['panes'] = [{'path': self.left, 'terminal': 'unexpected-shell'}]
-        self.assertFalse(lane_preview.supervise(logged, self.inventory)['lane_capacity_available'])
+        view, _ = lane_preview.supervise(logged, self.inventory, repo_id=None)
+        self.assertFalse(view['lane_capacity_available'])
         self.assertEqual(state.read(self.c, 'stops'), stops)
         self.assertEqual(state.read(self.c, 'parks'), parks)
 
@@ -290,13 +292,14 @@ class LaneCutoverTests(unittest.TestCase):
         stale = {**logged, 'pad_workspace': 'other-space'}
         for seq in (1, 2, 3):
             with self.subTest(seq=seq):
-                view = lane_preview.supervise(stale, self.inventory)
+                view, _ = lane_preview.supervise(stale, self.inventory, repo_id=None)
                 self.assertFalse(view['lane_capacity_available'])
                 self.assertEqual([row['phase'] for row in view['lanes']], ['UNAVAILABLE'] * 2)
                 self.assertIn("expected 'test-space'", view['errors'][0])
                 with self.assertRaisesRegex(ValueError, 'pad_workspace does not match'):
                     launcher._lane_admission(stale, None, None)
-                self.assertTrue(lane_preview.supervise(logged, self.inventory)['lane_capacity_available'])
+                view, _ = lane_preview.supervise(logged, self.inventory, repo_id=None)
+                self.assertTrue(view['lane_capacity_available'])
                 launcher._lane_admission(logged, None, None)
             if seq == 1:
                 with lanelog.locked(logged, self.left, existing=True) as log:
