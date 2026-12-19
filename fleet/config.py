@@ -14,6 +14,9 @@ from .state import project_path
 STATUS_DEFAULTS = {'not_started': ['open'], 'in_progress': ['in-progress'],
                    'terminal': ['done', 'cancelled']}
 
+PUBLICATION_DEFAULTS = {'mode': 'manual', 'release': 'main', 'review_app': '',
+                        'hold_label': 'hold', 'merge_method': 'squash', 'strict_required_checks': True}
+
 URGENT_EVENTS = ('stray_worktree', 'builder_turn_limit')
 
 THINKING_LEVELS = ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'auto')
@@ -287,14 +290,13 @@ def load(path, *, require_orca=True):
             or len(set(verdicts)) != len(verdicts)):
         raise ValueError('review.accepted_verdicts must be a nonempty list of distinct PASS or BASELINE-ONLY verdicts')
     publication = c.setdefault('publication', {})
-    if (not isinstance(publication, dict) or
-            set(publication) - {'mode', 'release', 'review_app', 'hold_label', 'merge_method'}):
-        raise ValueError('publication must map mode, release, review_app, hold_label and merge_method')
-    publication.setdefault('mode', 'manual')
-    publication.setdefault('release', 'main')
-    publication.setdefault('review_app', '')
-    publication.setdefault('hold_label', 'hold')
-    publication.setdefault('merge_method', 'squash')
+    if not isinstance(publication, dict) or publication.keys() - PUBLICATION_DEFAULTS.keys():
+        raise ValueError('publication must map mode, release, review_app, hold_label, '
+                         'merge_method and strict_required_checks')
+    for key, default in PUBLICATION_DEFAULTS.items():
+        publication.setdefault(key, default)
+    if type(publication['strict_required_checks']) is not bool:
+        raise ValueError('publication.strict_required_checks must be a boolean')
     if publication['mode'] not in ('manual', 'auto_merge'):
         raise ValueError('publication.mode must be manual or auto_merge')
     if publication['release'] not in ('main', 'none'):

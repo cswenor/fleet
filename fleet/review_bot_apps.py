@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
 from . import state
+from .config import PUBLICATION_DEFAULTS
 from .review_bot_api import APIError, GitHub, app_client, verify_pin
 from .review_bot_config import PERMISSIONS
 from .review_bot_files import (create_environment, private_parent, read_config, reviewed_plan,
@@ -238,8 +239,7 @@ def initialize(c, *, apply=False, plan_id=None, release='main', timeout=600, git
     root = f'/repos/{c["repo"]}'
     repository = github.request('GET', root)
     def publication_settings(config):
-        return {'mode': 'manual', 'release': 'main', 'review_app': '',
-                'hold_label': 'hold', 'merge_method': 'squash'} | config.get('publication', {})
+        return PUBLICATION_DEFAULTS | config.get('publication', {})
 
     current_publication = publication_settings(c)
     hold_label = current_publication['hold_label']

@@ -9,6 +9,7 @@ from urllib.parse import quote
 import yaml
 
 from . import state
+from .config import PUBLICATION_DEFAULTS
 from .review_bot_api import APIError, GitHub, app_client, verify_pin
 from .review_bot_apps import prerequisites, verify_app, verify_installation
 from .review_bot_files import read_config, reviewed_plan, save_config, save_plan
@@ -58,6 +59,10 @@ def _required_checks(c):
         checks.append({'context': 'codex-review', 'integration_id': app_id})
     checks.append({'context': 'app-approval', 'integration_id': app_id})
     return checks
+
+
+def _strict_required_checks(c):
+    return c.get('publication', {}).get('strict_required_checks', PUBLICATION_DEFAULTS['strict_required_checks'])
 
 
 def desired_ruleset(c, existing=None):
@@ -116,7 +121,9 @@ def desired_ruleset(c, existing=None):
         if previous and previous.get('integration_id') not in (None, check['integration_id']):
             raise ValueError('refusing to replace an existing required-check producer; use an additive ruleset')
         by_context[check['context']] = copy.deepcopy(check)
-    parameters.update(required_status_checks=list(by_context.values()), strict_required_status_checks_policy=True)
+    parameters.update(
+        required_status_checks=list(by_context.values()),
+        strict_required_status_checks_policy=_strict_required_checks(c))
     required['parameters'] = parameters
     replacements = {'pull_request': pull, 'required_status_checks': required}
     queue = queue_parameters(c)
@@ -201,8 +208,12 @@ def verify_live_ruleset(c, github=None, *, require_publication=False):
             or pull['required_approving_review_count'] < 0):
         raise ValueError('auto-merge blocked: an explicit nonnegative human approval count is required')
     parameters = rules.get('required_status_checks', {})
-    if parameters.get('strict_required_status_checks_policy') is not True:
-        raise ValueError('auto-merge blocked: strict required checks must be enforced')
+    live_strict = parameters.get('strict_required_status_checks_policy')
+    if live_strict is not True:
+        if _strict_required_checks(c):
+            raise ValueError('auto-merge blocked: strict required checks must be enforced')
+        if live_strict is not False:
+            raise ValueError('auto-merge blocked: live required-check strictness is unavailable')
     checks = {}
     required_checks = parameters.get('required_status_checks')
     if not isinstance(required_checks, list):
@@ -419,7 +430,8 @@ def ruleset(c, *, apply=False, plan_id=None, github=None):
         document, encoded = read_config(c)
         if (document.get('review_bot') != bot
                 or document.get('publication', {}).get('merge_method', 'squash')
-                != c.get('publication', {}).get('merge_method', 'squash')):
+                != c.get('publication', {}).get('merge_method', 'squash')
+                or _strict_required_checks(document) is not _strict_required_checks(c)):
             raise ValueError('Review Bot configuration changed during verification; reload and review a fresh dry-run before apply')
         if selected is None:
             state.write(c, 'review-bot-ruleset-create', {'digest': digest})

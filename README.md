@@ -84,9 +84,11 @@ Review App; native queue mode requires only the subsuming `app-approval` because
 producer ID and `merge_group` triggers. See [native queue setup and rollback](docs/MAIN.md#native-merge-queue).
 The generic Actions `merge-gate`
 workflow remains hold-only, not bot-approval authority.
-Auto mode requires a pinned, verified `review_bot` installation and explicit live
-ruleset: active, main-only, no bypass and strict App-bound checks. The App-owned
-`app-approval` gate is approval authority; planned human approval count is 0.
+Auto mode requires a pinned, verified `review_bot` installation and an active,
+main-only ruleset with no bypass and producer-bound checks. Checks are strict
+by default; see [`publication.strict_required_checks`](.omp/skills/fleet/references/review-and-publication.md#opt-in-botnative-auto-merge-mode)
+for the opt-in to non-strict checks. The App-owned `app-approval` gate is
+approval authority; planned human approval count is 0.
 Unknown protection withholds launch and arming. The supported bot uses
 `hold`; a watcher-only custom label cannot substitute for its enforced gate.
 Before activating required Review App checks, land the trusted policy, reviewer

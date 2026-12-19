@@ -134,6 +134,13 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-627 (Matters owner decision via Hestia `msg_6599619eb756`):**
+[`publication.strict_required_checks: false`](../.omp/skills/fleet/references/review-and-publication.md#opt-in-botnative-auto-merge-mode)
+allows a live non-strict ruleset for launch, arming and approve deploy, and
+plans non-strict required checks. Required CI producers and exact-head Review
+App approval are unchanged. Strict remains the default; Matters adoption and
+supervisor restart are Main-owned.
+
 **TASK-619:** With [`publication.release: none`](main/auto-merge.md#opt-in-native-auto-merge-publication)
 and no `review.accepted_verdicts`, builders report a publication candidate's
 exact head and cite the pinned policy adopting the Review App as sole reviewer;
