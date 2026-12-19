@@ -235,10 +235,14 @@ explicitly leaves target paths unverified.
 
 | Client-local env file | Allowed authority |
 |---|---|
-| `control_env_file` | Verified Review App ID/key/webhook secret, optional client ID; `OMP_GATEWAY_TOKEN`, `TYPESAFE_API_KEY`, bot login/user-ID pairs and `REVIEW_APPROVERS`; optional model/thinking/concurrency/retention/reconcile settings |
+| `control_env_file` | Verified Review App ID/key/webhook secret, optional client ID; `OMP_GATEWAY_TOKEN`, `TYPESAFE_API_KEY`, bot login/user-ID pairs and `REVIEW_APPROVERS`; optional model/thinking/concurrency/retention/reconcile settings and `REVIEW_MAX_TIME_SECONDS` |
 | `runner_env_file` | `OMP_GATEWAY_TOKEN` only |
 | `broker_env_file` | `OMP_AUTH_BROKER_TOKEN` only |
 | `gateway_env_file` | Both runtime bearer tokens only |
+
+On supported bot releases, `REVIEW_MAX_TIME_SECONDS` accepts decimal integers
+`600`–`1800`; omit it to keep the 600-second default. `deploy --apply` validates
+it; `--dry-run` does not read environment files.
 
 Runtime tokens must agree across services. Control Review credentials must match
 the verified App file. Builder credentials never enter any service; only the

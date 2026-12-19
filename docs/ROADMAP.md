@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-611:** [Review Bot deployment](main/review-bot.md#review-bot-deployment-and-observed-status)
+can set a project-specific review deadline of 600–1800 seconds through the
+control environment. Omitting it leaves the bot's 600-second default intact.
+No live configuration or rollout is part of this change.
+
 **TASK-594 / TASK-608:** [Builder briefs](../.omp/skills/fleet/SKILL.md#brief-propose-launch)
 name stock primitives and a subsystem boundary. Main decides splits or rebriefs
 before a fix crosses that boundary or materially grows the diff. The two-blocking-round
