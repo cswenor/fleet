@@ -277,9 +277,15 @@ A failed GitHub read aborts instead of reporting unread pairs as missing.
 
 ## Development
 
+From a virtual environment at the repository root:
+
 ```sh
-python3 -m unittest discover -s tests -v
+python -m pip install '.[test]'
+python -m pytest -n 3 --dist loadfile tests
 ```
+
+This runs the `unittest` cases across three worker processes, keeping each test
+file on one worker. Use `-n 0` for a serial run when debugging.
 
 ## Supervisor and launch
 

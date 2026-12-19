@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-597:** The full Fleet unit suite runs across three workers in Ubuntu
+and macOS CI and uses the same [local command](../README.md#development).
+The required check names, focused documentation checks, and macOS push-only
+policy are unchanged.
+
 **TASK-611:** [Review Bot deployment](main/review-bot.md#review-bot-deployment-and-observed-status)
 can set a project-specific review deadline of 600–1800 seconds through the
 control environment. Omitting it leaves the bot's 600-second default intact.
