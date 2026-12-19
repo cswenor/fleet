@@ -132,15 +132,17 @@ Observable acceptance: real scenario, failure boundaries, review + CI receipts.
 
 `fleet ... next --json` lists eligibility/slot exclusions; Main applies scope,
 prose dates, budget and dependencies. It reserves nothing. Launch rechecks under
-lock; unknown quota/liveness or unresolved receipts block starts. Same-ref
-recovery (last launch ref or current task-branch ref matches) preserves the exact
-branch and committed/unpushed WIP without fetch/switch. Tracked/staged changes
-withhold launch; untracked user files are preserved and listed in the receipt
+lock; unknown quota/liveness or unresolved receipts block starts. Tracked/staged
+changes withhold launch; untracked files are preserved and listed in the receipt
 (first 50 paths plus count) and protected by the builder prompt. Conflicting
-checkouts refuse. Different-ref launch fetches origin, refuses detached/unpushed
-work, then prepares the title-derived task
-branch from `origin/main` or reuses its pushed unmerged branch. Merged name
-collisions receive numeric suffixes; existing branches are never reset/deleted.
+checkouts refuse. Ordinary log-mode launch prepares a title-derived branch
+from `origin/main`. It refuses published candidates, including the branch
+already checked out, and reuses an existing branch only if unpublished and at
+live `main`. Do not manually check out a tracking branch to bypass the refusal.
+Merged names receive numeric suffixes when selecting a fresh branch. Use the
+recorded [PARK resume](references/quota-and-park.md#disposable-log-mode-park)
+or [merged continuation procedure](https://github.com/cswenor/fleet/blob/main/docs/design/lane-event-log.md#disposable-log-mode-retire-and-launch)
+to return to the same ref after retirement. Existing branches are never reset/deleted.
 The prompt and receipt name the prepared branch; primary `thread open` verifies
 it against actual Git. Main does not switch a live OLD session's branch. Explicitly:
 

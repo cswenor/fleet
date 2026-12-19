@@ -134,6 +134,12 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-581:** [Ordinary log-mode launch](main/launch-builders.md#brief-and-launch-builders)
+refuses to adopt a task branch published to origin, even when it is already
+checked out or missing from local tracking refs. An unpublished branch at
+live `main` can be reused. Recorded PARK resume and merged continuation are
+unchanged.
+
 **TASK-573:** [First-time Fleet adoption](../.omp/skills/fleet/references/onboarding.md#adopting-an-existing-repository)
 keeps an existing repository's policy and uses the same empty-lane bootstrap
 as a new repository, never as legacy migration. [Opt-in Central pushes](../README.md#connect-project-supervisors)

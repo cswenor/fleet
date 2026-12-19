@@ -1228,12 +1228,12 @@ For other vocabularies set a complete `pad.statuses` mapping with `not_started`,
 `next` excludes in-progress tasks; only an explicit confirmed launch can continue them.
 
 There are **no automatic starts**. Main inspects `next`, writes the Pad brief,
-and explicitly runs `launch REF --slot PATH`. Same-ref recovery (the slot's last
-launch ref matches, or its current branch starts with the exact task ref) keeps
-the existing branch and committed/unpushed WIP without fetching or switching,
-even if the Pad title changed. A published same-ref next piece planned by
-`restart` starts on a fresh branch. A valid legacy PARK receipt instead requires
-the checkout to match the branch recorded in that receipt; see
+and explicitly runs `launch REF --slot PATH`. In log mode, a branch name alone
+does not authorize resuming work. Use the recorded
+[`--resume-parked` or `--continue-merged` procedures](docs/design/lane-event-log.md#disposable-log-mode-retire-and-launch).
+Historical same-ref recovery on a pinned legacy build keeps the existing branch
+and committed/unpushed WIP without fetching or switching. A valid legacy PARK
+receipt requires the checkout to match the recorded branch; see
 [guarded retirement and recovery](docs/main/retire-builders.md#guarded-retirement).
 Tracked modifications and staged changes withhold launch.
 Non-ignored untracked user files are preserved; the launch receipt records the
@@ -1244,14 +1244,15 @@ directories with disjoint paths are allowed. Move any reported local path aside
 and retry; do not edit the lane during checkout.
 For different-ref launches the launcher fetches origin and refuses
 detached or unpushed current work before switching. It creates
-`task-<n>-<title-slug>` from the exact `refs/remotes/origin/main` ref, or
-reuses that exact unmerged, pushed local task branch. If it exists only on
-origin, Fleet refuses the switch; [prepare the local tracking branch manually](docs/main/launch-builders.md#brief-and-launch-builders).
+`task-<n>-<title-slug>` from the exact `refs/remotes/origin/main` ref. Ordinary
+log-mode launch refuses a candidate published on origin, even if it is already
+checked out or is missing from local tracking refs. It reuses an existing
+branch only if it is unpublished and at live `main`. Merged names (including
+GitHub squash/rebase merges) are preserved and skipped with numeric suffixes
+(`-2`, `-3`, …) when selecting a fresh branch. See
+[launch refusal and recovery](docs/main/launch-builders.md#brief-and-launch-builders).
 Short-name tags cannot shadow the exact main tracking ref; if it is missing or
-ambiguous, launch refuses.
-Behind/diverged local task branches refuse for manual reconciliation.
-Merged names (including GitHub squash/rebase merges) are preserved and skipped
-with numeric suffixes (`-2`, `-3`, …). No stash, reset or clean is used.
+ambiguous, launch refuses. No stash, reset or clean is used.
 The prepared branch is recorded in the launch receipt and builder prompt;
 `thread open` refuses a different actual branch for that primary launch.
 Only the leading task ref in a branch claims ownership; task refs mentioned in

@@ -626,7 +626,7 @@ class RetirementTests(unittest.TestCase):
     def same_ref_repo(self, *, check_origin=False):
         if not check_origin:
             # Exercise branch/merge behavior against an offline Git remote.
-            self.enterContext(patch.object(restart.launcher, '_check_next_piece_origin'))
+            self.enterContext(patch.object(restart.launcher, '_check_launch_origin'))
         self.same_ref()
         self.item = {'fields': {'status': 'in-progress'}}
         git = self.relaunch_repo()
