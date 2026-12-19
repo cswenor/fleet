@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-589 (owner via Hestia, 2026-12-19; PLAN-9):** Fleet Main starts on
+Sol 6.2 medium in both the [startup command](MAIN.md#start) and the project
+default. Helper roles, native fallbacks, builder and reviewer pins, and
+quota and saved-reset policy are unchanged. No live restart or rollout.
+
 **TASK-585:** Ordinary log-mode launch refuses before reserving a lane if
 checkout leaves a new task branch at a different commit than the one Fleet
 selected, even if the checkout is clean. The branch and hook changes are kept.
