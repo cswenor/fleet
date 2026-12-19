@@ -105,6 +105,35 @@ Do not emit `BASELINE-ONLY` under this policy. For reviews pinned to older
 policy, record the actual verdict and apply that policy's eligibility rules.
 Never rename a verdict or use a manual verdict as arming evidence.
 
+## Calibration examples (from owner overrides)
+
+Use the demonstrated consequence under the pinned target's threat model, not
+the number of steps or the type of race. These examples do not waive an
+introduced defect that meets the blocking bar above.
+
+**Advisory P2 (not blocking)**
+
+- Same-user browser or state races without material harm: tab 2 advances while
+  tab 1 still offers Undo; sign-out in another workspace plus Back/Forward
+  mid-POST; cross-tab rename lag.
+- Compounded external failures or interaction chains without core breakage:
+  a 503 on readback during a write race; a four-step spell/condition combo.
+- Fail-safe over-refusal or display-only staleness with no wrong write or data
+  loss: leave mail in Inbox, refuse a bulk action, or show “unknown” or a stale
+  metric after a revision-only upgrade.
+- Extra test witnesses or coverage ratchets when real tests and CI pass:
+  “a hypothetical future edit wouldn't be caught” is not a present failure.
+- Scope expansions, late requests about untouched files, docs wording nits,
+  helper deduplication, or narrow single-owner CLI races without material harm.
+
+**Blocking P0/P1 (real harm)**
+
+- Broken core happy-path acceptance: a push-cursor race breaks archive
+  settlement; incorrect SRD multiclass spell-slot math; a sibling hold
+  prevents released items from filing; a new filing path lacks Undo.
+- Actual secret or credential leakage, cross-user data exposure, data loss or
+  corruption, or a broken build or CI.
+
 ## Review rounds and escalation
 
 Before editing, ask **Question Zero**: what concrete harm can occur? Require

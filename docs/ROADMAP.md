@@ -134,6 +134,12 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-650 (owner via Hestia `msg_cf84ecfad3f3`):** The shared
+[review policy calibration examples](../.omp/skills/fleet/references/review-policy.md#calibration-examples-from-owner-overrides)
+distinguish advisory P2 edge cases from blocking P0/P1 harm, alongside the
+Review Bot prompt calibration in TASK-649. The target threat model, blocking
+bar and publication gates are unchanged. Consumer resync is Main-owned.
+
 **TASK-549:** `fleet thread wait` records native replies to questions whose
 subject already starts with `Re: `, without requiring a second prefix.
 Unrelated statuses still cannot settle a pending decision.
