@@ -108,6 +108,45 @@ class LaneMergeProofTests(unittest.TestCase):
                     self.select()
                 self.github.assert_called_once()
 
+    def test_renamed_repository_accepts_merge_and_attestation_but_keeps_exact_branch_proof(self):
+        self.use_renamed_repo()
+        self.assertEqual(self.select()['head_sha'], self.sha)
+        self.pull['head']['ref'] = 'replacement'
+        with self.assertRaisesRegex(ValueError, 'exact PR base and source repository IDs and source branch'):
+            self.select()
+        proof = lane_completion.select_attested_merge(self.config, self.lane, pr=42)
+        self.assertEqual((proof['source_branch'], proof['head_sha']), ('replacement', self.sha))
+
+    def test_renamed_repository_requires_both_live_ids_to_match_launch(self):
+        metadata = self.use_renamed_repo()
+        for endpoint in metadata:
+            for unusable in ({**metadata[endpoint], 'id': 200}, {}, CommandError('not found')):
+                with self.subTest(endpoint=endpoint, unusable=unusable):
+                    original = metadata[endpoint]
+                    metadata[endpoint] = unusable
+                    try:
+                        with self.assertRaisesRegex(ValueError, 'repository ID'):
+                            self.select()
+                    finally:
+                        metadata[endpoint] = original
+
+    def use_renamed_repo(self):
+        self.lane = replace(self.lane, request={**self.lane.request, 'repo': 'old/project'})
+        current = 'https://api.github.com/repos/Owner/Project'
+        repo = {'id': 100, 'url': current, 'full_name': 'Owner/Project'}
+        metadata = {'https://api.github.com/repos/old/project': repo, current: repo}
+
+        def api(config, command, endpoint):
+            if endpoint not in metadata:
+                return self.api(config, command, endpoint)
+            result = metadata[endpoint]
+            if isinstance(result, CommandError):
+                raise result
+            return result
+
+        self.github.side_effect = api
+        return metadata
+
     def test_missing_git_object_date_or_sha_cannot_be_substituted(self):
         exact = self.commit
         for commit, reason in (
@@ -129,10 +168,10 @@ class LaneMergeProofTests(unittest.TestCase):
         for fields, reason in (
             ({'phase': 'DISPATCHED'}, 'accepted STARTED'),
             ({'accepted_at': None}, 'accepted STARTED'),
-            ({'request': {'branch': 'task-12-Exact'}}, 'repository and exact branch'),
-            ({'request': {'repo': 'Owner/Project', 'branch': 'task-12-Exact'}}, 'repository and exact branch'),
-            ({'request': {**exact.request, 'repo': 'old/project'}}, 'repository and exact branch'),
-            ({'request': {'repo': 'Owner/Project'}}, 'repository and exact branch'),
+            ({'request': {'branch': 'task-12-Exact'}}, 'repository ID and exact branch'),
+            ({'request': {'repo': 'Owner/Project', 'branch': 'task-12-Exact'}}, 'repository ID and exact branch'),
+            ({'request': {**exact.request, 'repo': ''}}, 'repository ID and exact branch'),
+            ({'request': {'repo': 'Owner/Project', 'repo_id': 100}}, 'repository ID and exact branch'),
         ):
             with self.subTest(fields=fields):
                 self.lane = replace(exact, **fields)

@@ -414,6 +414,42 @@ class LaneRetirementTests(unittest.TestCase):
             self.assertEqual(gh.call_args.args[-1], 'pr=43')
         self.assertEqual(self.fold().released_completion['pr'], 42)
 
+    def test_auto_merge_retirement_checks_current_repo_and_owner_after_verified_rename(self):
+        self.c['repo'] = 'renamed/project'
+        self.c['publication'] = {'mode': 'auto_merge'}
+        root = 'https://api.github.com/repos/renamed/project'
+        repo = {'id': 9, 'full_name': self.c['repo'], 'url': root}
+        head = 'a' * 40
+        finished_at = datetime.fromtimestamp(self.fold().accepted_at + 120, timezone.utc).isoformat()
+        source = {'ref': 'task', 'repo': repo, 'sha': head}
+        merged = {'number': 42, 'merged_at': finished_at, 'base': {'repo': repo}, 'head': source}
+        open_pr = {'number': 43, 'state': 'open', 'base': {'repo': repo}, 'head': source}
+        proof_reads = {
+            'https://api.github.com/repos/test/project': repo, root: repo,
+            f'{root}/pulls/42': merged,
+            f'{root}/git/commits/{head}': {'sha': head, 'committer': {'date': finished_at}},
+        }
+        initial = self.journal.read_bytes()
+        with (patch.object(lane_retirement, 'select_merge', lane_completion.select_merge),
+              patch.object(lane_completion, '_require_clock'),
+              patch.object(lane_completion, 'gh', side_effect=lambda c, api, url: proof_reads[url])):
+            for blocked, reason in ((self.publication(armed={}), 'native auto-merge armed'),
+                                    (self.publication(queued={}), 'native merge queue')):
+                with (self.subTest(reason=reason),
+                      patch.object(lane_retirement, 'gh', side_effect=[repo, [[open_pr]], blocked]),
+                      self.assertRaisesRegex(ValueError, reason)):
+                    self.retire()
+                self.assertEqual((self.journal.read_bytes(), self.actions), (initial, []))
+            self.idle.assert_not_called()
+            with patch.object(lane_retirement, 'gh',
+                              side_effect=[repo, [[open_pr]], self.publication()]) as github:
+                self.assertEqual(self.retire()['phase'], 'FREE')
+            github.assert_any_call(self.c, 'api', '--paginate', '--slurp',
+                                   f'{root}/pulls?state=open&head=renamed%3Atask&per_page=100')
+            self.assertEqual(github.call_args.args[-5:],
+                             ('owner=renamed', '-f', 'name=project', '-F', 'pr=43'))
+        self.assertEqual(self.fold().released_completion['pr'], 42)
+
     def attest(self, evidence='Verified #42 against the exact launch and result.'):
         return lane_retirement.retire(self.c, self.slot, 'launch', attest_pr=42, evidence=evidence)
 

@@ -205,6 +205,16 @@ from configured `repo` (case-insensitive); restart reports the same diagnosis
 when its merged-PR search misses. Unavailable identity is not proof of a move.
 Fleet never rewrites configuration or re-keys state automatically.
 
+For disposable log-mode lanes, preserve the existing lane journal and task
+threads under the new state key and update `repo` to the canonical name before
+resuming Fleet commands. Keep journaled absolute session paths usable, for
+example with a compatibility symlink. Completion proof never migrates state.
+`thread ready --pr`, `thread needs-next --pr`, and retirement with a verified PR
+can use launches recorded under the old name. Both names must still resolve on
+GitHub to the repository ID recorded at launch. A failed lookup or a reused old
+name blocks completion proof. Auto-merge retirement still checks that no PR
+from the launch branch has native auto-merge armed or is in the merge queue.
+
 The Linux procedure below is for live legacy builder lanes. Use the project's
 [pinned legacy build](lane-cutover.md#quiesce-and-retire-under-legacy-authority),
 not the observation-only supervisor. Main coordinates with the project's Main

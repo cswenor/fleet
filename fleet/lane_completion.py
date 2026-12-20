@@ -7,6 +7,7 @@ from urllib.parse import urlencode
 
 from . import dispatcher
 from .commands import CommandError, gh, json_run, run
+from .github import github_com_repo_id
 from .lanelog import Snapshot
 from .restart import _has_handoff_action, _timestamp
 
@@ -52,14 +53,24 @@ def _pull(c, lane, pr, *, exact_branch, allow_closed=False):
     _require_started(lane)
     request = lane.request or {}
     repo, repo_id, branch = request.get('repo'), request.get('repo_id'), request.get('branch')
-    if (not isinstance(repo, str) or repo.casefold() != c['repo'].casefold()
+    if (not isinstance(repo, str) or not re.fullmatch(r'[\w.-]+/[\w.-]+', repo)
             or type(repo_id) is not int or repo_id < 1 or not isinstance(branch, str) or not branch):
-        raise ValueError('merge proof requires the configured repository and exact branch recorded at launch')
+        raise ValueError('merge proof requires a repository ID and exact branch recorded at launch')
     if type(pr) is not int or pr < 1:
         raise ValueError('merge proof requires a positive PR number')
     _require_clock(c)
 
-    root = f'https://api.github.com/repos/{c["repo"]}'
+    configured_repo = c['repo'].casefold()
+    repos = 'https://api.github.com/repos/'
+    root = repos + c['repo']
+    if repo.casefold() != configured_repo:
+        try:
+            recorded_id = github_com_repo_id(gh(c, 'api', repos + repo))
+            configured_id = github_com_repo_id(gh(c, 'api', root))
+        except CommandError as exc:
+            raise ValueError('merge proof could not verify the renamed repository ID') from exc
+        if not recorded_id == configured_id == repo_id:
+            raise ValueError('merge proof requires both repository names to resolve to the launch repository ID')
     try:
         pull = gh(c, 'api', f'{root}/pulls/{pr}')
         head = pull['head']
@@ -76,7 +87,7 @@ def _pull(c, lane, pr, *, exact_branch, allow_closed=False):
             merged_at = _timestamp(pull['merged_at']).timestamp()
     except (CommandError, KeyError, TypeError, AttributeError, ValueError) as exc:
         raise ValueError('merged GitHub PR evidence unavailable') from exc
-    if (number != pr or source_repo != repo.casefold() or source_id != repo_id or base_id != repo_id
+    if (number != pr or source_repo != configured_repo or source_id != repo_id or base_id != repo_id
             or (exact_branch and source_branch != branch)):
         requirement = ' and source branch' if exact_branch else ''
         raise ValueError('merge proof requires the exact PR base and source repository IDs' + requirement)
