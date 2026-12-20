@@ -161,7 +161,7 @@ def main():
     t = commands.add_parser('needs-next', help='request a next ref after completed task settlement')
     t.add_argument('ref')
     t.add_argument('--pr', type=int, help='log mode only: known merged PR, or closed PR with a Pad-done No-PR result')
-    t = commands.add_parser('parked', help='settle pushed WIP with a durable Pad resume note')
+    t = commands.add_parser('parked', help='record PARK with a durable Pad resume note')
     t.add_argument('ref')
     t.add_argument('--resume-note', required=True, help='Pad resume comment ID on this task')
     t.add_argument('--repo-checkout', help='manual log mode only: private cross-repo Git checkout root')
