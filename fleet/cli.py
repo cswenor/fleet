@@ -44,7 +44,7 @@ def main():
                                    'Exit 0 only for verified completion or an unblocked read-only dry-run; otherwise 2.')
     p.add_argument('--plan', required=True, help='absolute path to private version-2 restart plan')
     p.add_argument('--dry-run', action='store_true', help='read-only preflight, exact actions and BEFORE capture')
-    p = sub.add_parser('retire', help='Main retires one completed or error-ended disposable log-mode launch')
+    p = sub.add_parser('retire', help='Main retires one disposable log-mode launch')
     p.add_argument('--slot', required=True)
     p.add_argument('--launch', required=True, dest='launch_id')
     pr = p.add_mutually_exclusive_group()
@@ -55,8 +55,10 @@ def main():
                     help='Run-bound Main attests a settled Pad-done attempt without a merge; requires --evidence')
     pr.add_argument('--error-ended', action='store_true',
                     help='Run-bound Main retires a proven terminal error; requires --resume-note and --evidence')
+    pr.add_argument('--abandon-unpublished', action='store_true',
+                    help='Run-bound Main retires an idle unpublished launch under an owner hold; requires --evidence')
     p.add_argument('--resume-note', help='exact Pad resume comment ID for --error-ended')
-    p.add_argument('--evidence', help='non-secret evidence for --attest-pr, --attest-no-pr or --error-ended')
+    p.add_argument('--evidence', help='non-secret evidence for attested, error-ended or unpublished retirement')
     p = sub.add_parser('restart', description='A merge-based same-ref restart requires a Pad comment '
                        'starting with "TASK-N handoff: Next-Action: <action>" after the merge.')
     p.add_argument('ref')
@@ -280,7 +282,7 @@ def main():
             print(json.dumps(retire(c, args.slot, args.launch_id, pr=args.pr,
                                     attest_pr=args.attest_pr, attest_no_pr=args.attest_no_pr,
                                     error_ended=args.error_ended, resume_note=args.resume_note,
-                                    evidence=args.evidence), indent=2))
+                                    abandon_unpublished=args.abandon_unpublished, evidence=args.evidence), indent=2))
             return 0
         if args.command == 'review-bot':
             if args.review_bot_command == 'init':

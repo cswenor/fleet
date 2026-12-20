@@ -129,6 +129,9 @@ the line, never retry Ctrl-U, `/exit` or restart. Normal launch remains prompt-o
 
 In log mode, use [`retire` (including `--attest-no-pr`) then `launch`](../design/lane-event-log.md#disposable-log-mode-retire-and-launch), not `restart`.
 
+For an owner hold, [abandon an unpublished launch](../design/lane-event-log.md#abandon-an-unpublished-launch-under-an-owner-hold)
+with `retire --abandon-unpublished --evidence TEXT`. Run-bound Main only; the Pad task stays open.
+
 #### Disposable builder stopped with an error
 
 [Error-ended retirement](../../.omp/skills/fleet/references/retirement-and-recovery.md#disposable-builder-stopped-with-an-error)

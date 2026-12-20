@@ -3404,6 +3404,40 @@ class BranchPreparationTests(unittest.TestCase):
         self.assertNotEqual(self.git('rev-parse', 'FETCH_HEAD'), expected)
         self.assertEqual(self.git('rev-parse', 'HEAD'), expected)
 
+    def test_same_ref_after_abandonment_starts_at_live_main_without_resetting_old_branch(self):
+        self.c['lane_log'] = 'log'
+        self.enterContext(patch.object(launcher, '_check_launch_origin'))  # Local bare origin.
+        self.git('branch', 'task-123-fix-branch')
+        self.commit()
+        self.git('push', 'origin', 'main')
+        main = self.git('rev-parse', 'HEAD').strip()
+        self.git('switch', 'task-123-fix-branch')
+        untracked = self.slot / 'user-work'
+        untracked.write_text('keep')
+        abandoned = {'launch_id': '100', 'branch': 'task-123-fix-branch'}
+        for _ in range(2):
+            branch, (paths, count), _, base = launcher._prepare_branch(
+                self.c, 'TASK-123', {'title': 'Fix branch'}, str(self.slot), abandoned=abandoned,
+            )
+            self.assertEqual((branch, base, paths, count), ('task-123-after-100', main, ['user-work'], 1))
+            self.assertEqual(self.git('rev-parse', branch).strip(), main)
+            self.assertEqual(self.git('rev-parse', abandoned['branch']).strip(), self.base)
+            self.assertEqual(untracked.read_text(), 'keep')
+
+        self.git('switch', 'main')
+        self.commit()
+        self.git('push', 'origin', 'main')
+        advanced = self.git('rev-parse', 'HEAD').strip()
+        self.git('switch', branch)
+        successor, _, _, base = launcher._prepare_branch(
+            self.c, 'TASK-123', {'title': 'Fix branch'}, str(self.slot), abandoned=abandoned,
+        )
+        self.assertNotEqual(successor, branch)
+        self.assertEqual((self.git('rev-parse', 'HEAD').strip(), base), (advanced, advanced))
+        self.assertEqual(self.git('rev-parse', branch).strip(), main)
+        self.assertEqual(self.git('rev-parse', abandoned['branch']).strip(), self.base)
+        self.assertEqual(untracked.read_text(), 'keep')
+
     def test_retry_reuses_unused_prepared_branch(self):
         self.git('branch', 'task-123-fix-branch')
         self.assertEqual(self.prepare(), 'task-123-fix-branch')

@@ -1,10 +1,11 @@
-"""Retire a finished or positively error-ended disposable log-mode launch."""
+"""Guarded retirement of a disposable log-mode launch."""
 from pathlib import Path
+import re
 import sys
 from urllib.parse import urlencode
 
-from . import health, lane_threads, lanelog, steering, threads
-from .commands import CommandError, gh, orca
+from . import health, lane_threads, lanelog, legacy_pad, state, steering, threads
+from .commands import CommandError, gh, json_run, orca
 from .lane_completion import _NO_PR, select_attested_merge, select_attested_no_pr, select_merge
 from .launcher import _exact_tree
 from .restart import _idle, _process_exited
@@ -63,6 +64,9 @@ def _settle(log, pending, proof):
         evidence['completion'] = pending.intent['completion']
     if 'error_ended' in pending.intent:
         evidence.update(outcome='ERROR-ENDED', error_ended=pending.intent['error_ended'])
+    if 'abandoned_unpublished' in pending.intent:
+        evidence.update(outcome='ABANDONED-UNPUBLISHED',
+                        abandoned_unpublished=pending.intent['abandoned_unpublished'])
     return log.append('settled_outcome', {
         **lanelog._launch_observation(pending), 'evidence': evidence,
     }, expected_seq=pending.seq)
@@ -236,8 +240,114 @@ def _error_ended(c, lane, slot, resume_note, attestation):
             'attestation': attestation}
 
 
+def _unpublished_checkout(c, lane, slot):
+    request = lane.request
+    repo, repo_id, branch = request.get('repo'), request.get('repo_id'), request.get('branch')
+    if (not isinstance(repo, str) or repo.casefold() != c['repo'].casefold()
+            or type(repo_id) is not int or repo_id < 1 or not branch):
+        raise ValueError('abandon requires the repository ID and task branch recorded at launch')
+    base = request.get('base_head')
+    legacy = 'base_head' not in request
+    main_oid = None
+
+    def verify(head):
+        nonlocal main_oid
+        owner, name = repo.split('/')
+        query = (
+            'query($owner: String!, $name: String!, $branch: String!, $ref: String!) {'
+            ' repository(owner: $owner, name: $name, followRenames: false) {'
+            ' databaseId task: ref(qualifiedName: $ref) { name }'
+            ' pullRequests(first: 1, headRefName: $branch) { totalCount }'
+            ' main: ref(qualifiedName: "refs/heads/main") { prefix name target { oid } } } }'
+        )
+        result = gh(c, 'api', 'graphql', '--hostname', 'github.com', '-f', f'query={query}',
+                    '-f', f'owner={owner}', '-f', f'name={name}', '-f', f'branch={branch}',
+                    '-f', f'ref=refs/heads/{branch}')
+        remote = (result.get('data') or {}).get('repository') if not result.get('errors') else None
+        if not remote or type(remote.get('databaseId')) is not int or remote['databaseId'] != repo_id:
+            raise ValueError('abandon requires the GitHub repository ID recorded at launch')
+        if 'task' not in remote or remote['task'] is not None:
+            raise ValueError('abandon requires the exact GitHub task branch to be absent')
+        count = (remote.get('pullRequests') or {}).get('totalCount')
+        if type(count) is not int or count != 0:
+            raise ValueError('abandon cannot prove the absence of open, closed or merged PRs for the task branch')
+        if not legacy:
+            if head != base:
+                raise ValueError('abandon requires HEAD to equal the recorded launch base')
+            return
+        main = remote.get('main') or {}
+        oid = (main.get('target') or {}).get('oid')
+        if (main.get('prefix') != 'refs/heads/' or main.get('name') != 'main'
+                or not isinstance(oid, str) or not re.fullmatch(r'[0-9a-f]{40}', oid)):
+            raise ValueError('abandon requires the exact live GitHub main commit for launches without a base')
+        grafts = Path(slot) / lane_threads._inspect_git(slot, ('rev-parse', '--git-path', 'info/grafts')).rstrip('\n')
+        if grafts.exists() or grafts.is_symlink():
+            raise ValueError('abandon cannot prove main ancestry with Git grafts')
+        try:
+            lane_threads._inspect_git(slot, ('merge-base', '--is-ancestor', head, oid))
+        except CommandError as exc:
+            raise ValueError('abandon requires HEAD reachable from live GitHub main; '
+                             'fetch origin main if the verified commit is missing') from exc
+        main_oid = oid
+
+    _, head = lane_threads._clean_checkout(
+        slot, branch, verify, operation='abandon', dirty_error='abandon requires a clean tracked worktree',
+    )
+    return {'branch': branch, 'head': head, 'repo_id': repo_id,
+            **({'verified_main': main_oid} if legacy else {'base_head': base})}
+
+
+def _abandon(c, lane, slot, attestation):
+    if (lane.phase != 'STARTED' or lane.accepted_at is None
+            or lane.request.get('run') != attestation['run']):
+        raise ValueError('abandon requires a STARTED task launch on the configured Run')
+    name, attempt = lane_threads._read_attempt(c, lane)
+    if attempt.get('thread_id') and not attempt.get('recorded'):
+        raise ValueError('abandon requires reconciliation of the unfinished thread open receipt')
+    if 'park' in attempt:
+        raise ValueError('PARK in progress; resume the same receipt before retirement')
+    steering_receipts = attempt.get('steering', {}).values()
+    if (lane_threads._pending_decision(attempt) or 'result' in attempt or 'next_report' in attempt
+            or any(row['status'] != 'sent' for row in steering_receipts)):
+        raise ValueError('abandon requires Main to reconcile pending or ambiguous thread actions')
+
+    ids = legacy_pad.binding(c, lane.request)
+    pad_args = ['pad', '--workspace', c['pad_workspace'], 'item']
+    item = json_run([*pad_args, 'show', lane.ref, '--format', 'json'], c['root'])
+    if legacy_pad.item_ids(item) != ids:
+        raise ValueError('abandon requires the Pad workspace and item recorded at launch')
+    proof = _unpublished_checkout(c, lane, slot)
+    outstanding = sorted(row['message_id'] for row in steering_receipts if not row.get('acknowledged_at'))
+    head, branch = proof['head'], proof['branch']
+    body = (f'Pad-Ref: {lane.ref}\nFleet Main authorized abandonment of unpublished launch {lane.launch_id} '
+            f'under an owner hold (exit still subject to guarded retirement).\n'
+            f'Branch: {branch}\nHEAD: {head}\nMain evidence: {attestation["evidence"]}')
+    # Steering may be acknowledged while Main waits for idle. Keep that
+    # mutable evidence in the final intent, not the replayable Pad comment.
+    receipt = attempt.get('abandon_note')
+    if receipt is None:
+        receipt = attempt['abandon_note'] = {'body': body}
+        state.write(c, name, attempt)
+        try:
+            threads.pad(c, lane.ref, body)
+        except CommandError as exc:
+            raise ValueError('abandon Pad write unconfirmed; reconcile the journaled comment; do not resend') from exc
+    elif receipt['body'] != body:
+        raise ValueError('abandon evidence differs from the journaled Pad note; reconcile before retiring')
+    if not receipt.get('comment_id'):
+        comments = json_run([*pad_args, 'comments', lane.ref, '--format', 'json'], c['root'])
+        match = next((row['id'] for row in comments if row.get('body') == body and row.get('id')
+                      and legacy_pad.note_matches(row, ids)), None)
+        if not match:
+            raise ValueError('abandon Pad note unconfirmed; reconcile it before retiring; do not resend')
+        receipt['comment_id'] = match
+        state.write(c, name, attempt)
+    return {**proof, 'ref': lane.ref, 'launch_id': lane.launch_id, 'pad_comment': receipt['comment_id'],
+            'outstanding_steering': outstanding, 'attestation': attestation}
+
+
 def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, error_ended=False,
-           resume_note=None, evidence=None):
+           abandon_unpublished=False, resume_note=None, evidence=None):
     if c.get('lane_log') != 'log':
         raise ValueError('retire is only available in disposable lane_log: log mode')
     if not sys.platform.startswith('linux'):
@@ -247,14 +357,16 @@ def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, e
         raise ValueError('retire --error-ended requires --resume-note')
     if not error_ended and resume_note is not None:
         raise ValueError('retire --resume-note requires --error-ended')
-    if attest_pr is None and not attest_no_pr and not error_ended:
+    if not any((attest_pr is not None, attest_no_pr, error_ended, abandon_unpublished)):
         if evidence is not None:
-            raise ValueError('retire --evidence requires --attest-pr, --attest-no-pr or --error-ended')
+            raise ValueError('retire --evidence requires an attested, error-ended or unpublished retirement')
         actor = steering._main_terminal(c, operation='retire')
     else:
-        if sum((pr is not None, attest_pr is not None, attest_no_pr, error_ended)) != 1:
-            raise ValueError('retire --pr, --attest-pr, --attest-no-pr and --error-ended are mutually exclusive')
-        operation = 'retire ' + ('--error-ended' if error_ended else '--attest-no-pr' if attest_no_pr else '--attest-pr')
+        if sum((pr is not None, attest_pr is not None, attest_no_pr, error_ended, abandon_unpublished)) != 1:
+            raise ValueError('retire publication, error-ended and unpublished modes are mutually exclusive')
+        operation = 'retire ' + ('--abandon-unpublished' if abandon_unpublished else
+                                 '--error-ended' if error_ended else
+                                 '--attest-no-pr' if attest_no_pr else '--attest-pr')
         if evidence is None or not evidence.strip() or len(evidence) > 2000 or not evidence.isprintable():
             raise ValueError(f'{operation} requires one non-empty printable line of evidence (at most 2000 characters)')
         actor = steering._main(c, operation=operation)
@@ -273,21 +385,31 @@ def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, e
         if lane.terminal == actor:
             raise ValueError('retire cannot target the coordinator terminal')
         # Finish remote reads before proving the composer is idle.
-        completion = None if error_ended else _completion(c, lane, pr, attestation=attestation, match_ready_pr=True)
-        if lane.request.get('auto_merge') or c.get('publication', {}).get('mode') == 'auto_merge':
+        completion = (None if error_ended or abandon_unpublished else
+                      _completion(c, lane, pr, attestation=attestation, match_ready_pr=True))
+        if not abandon_unpublished and (lane.request.get('auto_merge')
+                                        or c.get('publication', {}).get('mode') == 'auto_merge'):
             _require_publication_quiescent(c, lane, verified_pr=pr is not None)
         error_proof = _error_ended(c, lane, slot, resume_note, attestation) if error_ended else None
+        abandon_proof = _abandon(c, lane, slot, attestation) if abandon_unpublished else None
+        if abandon_proof:
+            # Pad I/O can outlive the checkout/publication evidence. Refresh it
+            # before sampling Main and the exact idle pane.
+            fresh = _unpublished_checkout(c, lane, slot)
+            if fresh['head'] != abandon_proof['head']:
+                raise ValueError('abandon HEAD changed during Pad recording')
+            abandon_proof.update(fresh)
         inventory = health.collect(c)
         tree = _exact_tree(inventory, slot)
         expected = {'path': slot, 'terminal': lane.terminal, 'incarnation_id': lane.incarnation}
         if (tree['id'] != lane.request.get('worktree') or
                 [pane for pane in inventory['panes'] if pane['path'] == slot] != [expected]):
             raise ValueError('retire requires exactly the journaled pane in the recorded worktree')
-        if error_ended:
+        if error_ended or abandon_unpublished:
             # Finish the Main lookup before the final target proof.
             steering._main(c, operation=operation)
         terminal = _terminal(c, lane, tree, active=True)
-        if error_ended:
+        if error_ended or abandon_unpublished:
             threads._require_unbound(c, lane.terminal)
         kwargs = {'error_ended': True} if error_ended else {}
         proof = _idle(c, _process_record(lane), tree, lane.terminal, **kwargs)
@@ -297,6 +419,8 @@ def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, e
             intent['error_ended'] = {**error_proof, 'session_digest': proof['digest']}
         if completion is not None:
             intent['completion'] = completion
+        if abandon_proof is not None:
+            intent['abandoned_unpublished'] = abandon_proof
         pending = log.append('retire_intent', {'launch_id': launch_id, 'intent': intent}, expected_seq=lane.seq)
         try:
             result = orca(c, 'terminal', 'send', '--terminal', lane.terminal, '--text', '/exit', '--enter')
@@ -311,4 +435,4 @@ def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, e
         settled = _settle(log, pending, {**witness, 'exit_input': 'orca_terminal_send_accepted'})
         released = _release(c, log, settled, tree, previous=(terminal['tabId'], terminal['leafId']))
         return {'launch_id': launch_id, 'terminal': lane.terminal, 'phase': released.phase, 'seq': released.seq,
-                **({'outcome': 'ERROR-ENDED'} if error_ended else {})}
+                **({'outcome': released.evidence['outcome']} if 'outcome' in released.evidence else {})}

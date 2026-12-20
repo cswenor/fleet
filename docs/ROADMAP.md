@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-655:** Run-bound Main can [retire an idle unpublished launch under an
+owner hold](design/lane-event-log.md#abandon-an-unpublished-launch-under-an-owner-hold)
+without closing the Pad task or changing its branch. Main owns installation
+and live verification on a held Evermore lane.
+
 **TASK-663:** [Log-mode PARK](design/lane-event-log.md#task-thread-delivery)
 can settle an unpublished task branch when GitHub confirms the ref is absent
 and the clean lane is still at its recorded launch base. The receipt records
