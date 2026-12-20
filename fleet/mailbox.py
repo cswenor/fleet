@@ -164,6 +164,15 @@ def request(c, *args, timeout=60, before_submit=None):
     return data['result']
 
 
+def _completed_request(observed, request_id, method, matches):
+    if (isinstance(observed, dict) and observed.get('requestId') == request_id
+            and observed.get('state') == 'completed' and observed.get('method') == method):
+        receipt = observed.get('receipt')
+        if isinstance(receipt, dict) and matches(receipt, request_id):
+            return receipt
+    return None
+
+
 def _send_once(send, lookup, record, save, method, matches):
     """Recover a lost successful reply without another mutation."""
     try:
@@ -179,23 +188,27 @@ def _send_once(send, lookup, record, save, method, matches):
             observed = lookup(request_id)
         except CommandError as lookup_error:
             raise error from lookup_error
-        if (isinstance(observed, dict) and observed.get('requestId') == request_id
-                and observed.get('state') == 'completed' and observed.get('method') == method):
-            receipt = observed.get('receipt')
-            if isinstance(receipt, dict) and matches(receipt, request_id):
-                return receipt
+        if receipt := _completed_request(observed, request_id, method, matches):
+            return receipt
         raise
 
 
-def send_with_receipt(submit, c, record, save, *args, **kwargs):
-    def matches(receipt, _):
-        message = receipt.get('message')
-        message_id = message.get('id') if isinstance(message, dict) else None
-        return isinstance(message_id, str) and re.fullmatch(r'msg_[A-Za-z0-9_-]+', message_id)
+def _matches_send(receipt, _):
+    message = receipt.get('message')
+    message_id = message.get('id') if isinstance(message, dict) else None
+    return isinstance(message_id, str) and re.fullmatch(r'msg_[A-Za-z0-9_-]+', message_id)
 
+
+def recover_send_receipt(c, request_id, *, timeout):
+    """Read the exact native request; never replay an uncertain send."""
+    observed = request(c, 'request-show', '--request', request_id, timeout=timeout)
+    return _completed_request(observed, request_id, 'orchestration.send', _matches_send)
+
+
+def send_with_receipt(submit, c, record, save, *args, **kwargs):
     return _send_once(lambda: submit(c, 'send', *args, **kwargs),
                       lambda request_id: submit(c, 'request-show', '--request', request_id),
-                      record, save, 'orchestration.send', matches)
+                      record, save, 'orchestration.send', _matches_send)
 
 
 def terminal_send_with_receipt(submit, c, record, save, handle, incarnation, text):
@@ -260,8 +273,9 @@ def classify(messages, coordinator):
         subject = message.get('subject')
         relay = (coordinator and message.get('from_handle') == coordinator
                  and isinstance(body, str) and body.startswith('[fleet '))
-        urgent = (relay and message.get('type') == 'question'
-                  and isinstance(subject, str) and subject.startswith('[urgent] '))
+        urgent = (relay and isinstance(subject, str)
+                  and ((message.get('type') == 'question' and subject.startswith('[urgent] '))
+                       or (message.get('type') == 'status' and subject.startswith('Stalled: '))))
         if urgent:
             kind = 'supervisor_urgent'
         elif message.get('type') in ('question', 'escalation'):
@@ -297,6 +311,7 @@ def wake_types(kinds):
 
 def _selected(rows, selected):
     return any(row['classification'] in ('builder_report', 'builder_decision_request')
+               or (row['classification'] == 'supervisor_urgent' and row.get('type') == 'status')
                or row.get('type') in selected for row in rows)
 
 

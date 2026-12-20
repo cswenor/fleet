@@ -72,6 +72,7 @@ disk:
 coordinator:
   terminal: term_b69e32e9-2ad2-4e9d-8ea2-419f2ee94c00
   run: run_ca3dd4d80c5a
+  escalation_run: run_e285f5071e94
 interval_seconds: 60
 status:
   url: https://central.example.ts.net:8443/snapshots

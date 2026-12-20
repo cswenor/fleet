@@ -308,6 +308,18 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(result['legacyTerminalInbox']['messages'], batch['messages'])
         self.assertEqual(batch['messages'][0]['body'], '[fleet x] approve?')
 
+    def test_stall_status_wakes_builder_filtered_wait_without_requiring_reply(self):
+        ordinary = {'id': 'ordinary', 'type': 'status', 'from_handle': 'coordinator',
+                    'subject': 'Idle PR', 'body': '[fleet x] status'}
+        stall = {**ordinary, 'id': 'stall', 'subject': 'Stalled: x slot TASK-1'}
+        selected = ',question,escalation'.split(',')
+        rows, _ = mailbox.classify([ordinary], 'coordinator')
+        self.assertFalse(mailbox._selected(rows, selected))
+        rows, _ = mailbox.classify([ordinary, stall], 'coordinator')
+        self.assertTrue(mailbox._selected(rows, selected))
+        self.assertEqual(rows[0]['id'], 'stall')
+        self.assertFalse(rows[0]['replyExpected'])
+
     def test_missing_coordinator_cannot_mark_unknown_sender_as_relay(self):
         messages, counts = mailbox.classify([{'id': 'one', 'body': '[fleet x] text'}], None)
         self.assertEqual(messages[0]['classification'], 'builder_report')

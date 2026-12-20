@@ -132,6 +132,32 @@ class WakeConfigTests(unittest.TestCase):
                     config.load(path)
 
 
+class StallNoticeConfigTests(unittest.TestCase):
+    def test_stall_defaults_and_invalid_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = str(Path(directory).resolve())
+            candidate = yaml.safe_load(Path('fleet.example.yml').read_text())
+            candidate.update(root=root, lane_log='log')
+            candidate['builder']['slots'] = [root]
+            candidate['builder'].pop('stall_notify_seconds')
+            candidate['coordinator'].pop('escalate_after_seconds')
+            path = Path(directory) / 'fleet.yml'
+            path.write_text(yaml.safe_dump(candidate))
+            loaded = config.load(path, require_orca=False)
+            self.assertEqual(loaded['builder']['stall_notify_seconds'], 600)
+            self.assertEqual(loaded['coordinator']['escalate_after_seconds'], 1800)
+            for section, key, bad in (
+                    ('builder', 'stall_notify_seconds', True),
+                    ('builder', 'stall_notify_seconds', 0),
+                    ('coordinator', 'escalate_after_seconds', -1),
+                    ('coordinator', 'escalation_run', 'term_wrong')):
+                with self.subTest(key=key, bad=bad):
+                    path.write_text(yaml.safe_dump({
+                        **candidate, section: {**candidate[section], key: bad}}))
+                    with self.assertRaisesRegex(ValueError, f'{section}.{key}'):
+                        config.load(path, require_orca=False)
+
+
 class RetiredAlertConfigTests(unittest.TestCase):
     def test_existing_alert_settings_do_not_prevent_config_load(self):
         with tempfile.TemporaryDirectory() as directory:

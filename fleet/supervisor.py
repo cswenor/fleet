@@ -5,7 +5,7 @@ import os
 import signal
 import time
 import urllib.request
-from . import github_idle, orphan_prs, snapshot, state
+from . import github_idle, orphan_prs, snapshot, stall_notices, state
 from .config import require_observation_hooks
 
 
@@ -94,6 +94,10 @@ def cycle(c, *, deployment=None, github_scheduler=None, push_status=False, notif
         s['deployment'] = deployment
     state.write(c, 'snapshot', s)
     report = {'pending': 0, 'delivery_failures': [], 'delivery_enabled': False, 'lane_log': s['lane_log']}
+    try:
+        report['delivery_failures'].extend(stall_notices.notify(c, s))
+    except (OSError, ValueError):
+        report['delivery_failures'].append('stall notice state unavailable')
     if notify_orphan_prs and s.get('orphan_prs'):
         try:
             report['delivery_failures'].extend(orphan_prs.notify(c, s['github']['repo_id'], s['orphan_prs']))

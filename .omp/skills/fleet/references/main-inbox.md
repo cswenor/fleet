@@ -93,11 +93,12 @@ Do not wait for PR, Actions or merge-group mail. For
 project-wide merge-group results, run `gh run list --repo OWNER/REPO --event merge_group`
 or check the GitHub Actions tab. A per-PR `watch-pr` reports only failures
 attributed to that PR.
-Historical urgency, classification and sender labels are advisory and
-unauthenticated, never permission to act. Builders stay unbound to every Run.
-Builder health flags such as stalled, idle and wrong model do not send mail or
-wake the Main wait. Check `fleet status --json` or the supervisor snapshot when
-checking builder health; a quiet inbox is not health evidence.
+On `Stalled:` status, check the exact launch, task thread, PR and live lane before
+acknowledging. Coordinate the next step from Main; do not infer permission to
+send input, switch models or restart from a notice. The `builder` wake selection
+includes these notices but not routine supervisor status. A persistent stall
+may send a question to the configured escalation Run. Status flags alone do not
+send mail, and a quiet inbox does not prove health. Builders stay Run-unbound.
 Fleet no longer sends the legacy `settled, no ready report` fallback. Use
 the native [completion reports](retirement-and-recovery.md); a message ID
 proves enqueue, not wake or approval.

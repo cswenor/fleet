@@ -145,6 +145,10 @@ accept launches recorded before a GitHub repository rename only when both names
 still resolve to the recorded repository ID. All other PR proof checks remain
 in force. Main owns rollout and live Playset retirement verification.
 
+**TASK-662:** Log-mode supervisors send [stall notices](main/supervisor-health.md#health-signals-and-wake-delivery)
+to Main and, for persistent stalls, to the configured escalation Run. No
+automatic recovery or terminal input. Rollout and project bindings are Main-owned.
+
 **TASK-656 (owner via Hestia `msg_f080d4de173a`):** Main must not request a
 [review override](../.omp/skills/fleet/SKILL.md#review-overrides) while an
 exact-head `codex-review` or `app-approval` check is pending, or before an

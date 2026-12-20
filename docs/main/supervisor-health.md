@@ -22,8 +22,23 @@ Legacy health signals assume the [single private config](installation.md#install
 used by the running supervisor. Diagnose with that file and the same state root,
 not a second config pointing at live legacy state.
 
-Builder health flags remain in status and snapshots; Fleet no longer sends
-builder-health alerts or queued retries from earlier releases.
+Builder health flags remain in status and snapshots; Fleet does not send
+legacy health alerts or queued retries. The log-mode supervisor sends one
+`Stalled:` status to Main per unsettled STARTED launch and stall episode:
+an idle composer for `builder.stall_notify_seconds` (default 600), or an
+on-screen provider error or crash marker at the current output boundary,
+without waiting for the idle limit.
+Current work, a live PR watch, an OMP background job (including async waits),
+and completed or parked lanes do not qualify. The notice includes the task,
+observed PR, idle age and diagnostic marker, not arbitrary terminal output.
+If still stalled `coordinator.escalate_after_seconds` (default 1800) after the
+Main notice, Fleet sends one question to `coordinator.escalation_run`, if set.
+Progress clears the episode; unavailable evidence neither alerts nor resets it.
+Fleet records send intent before calling Orca; an unconfirmed send is not
+repeated. When it has a request ID, Fleet checks the native receipt before
+starting the escalation clock. Inspect native inbox history if a cycle reports
+a delivery failure.
+The supervisor sends mail only: no builder input, retry, model change or restart.
 The legacy lane-free and `settled, no ready report` fallbacks are retired,
 including queued retries. Use native
 [completion reports](task-threads.md#builder-task-threads).
@@ -64,7 +79,7 @@ identity. A corroborated Ask form or booldeck is up, awaiting owner input, not
 idle. Unknown liveness is not permission to restart.
 The supervisor no longer sends Main liveness, collection, quota or disk alerts.
 Existing `coordinator.liveness_minutes`, `coordinator.unknown_alert_cycles`,
-`coordinator.escalation_run`, `quota.unknown_alert_cycles` and the `main_down`
+`quota.unknown_alert_cycles` and the `main_down`
 entry in `urgent.events` no longer control supervision.
 Main receives native mail through the [bound wait](inbox-wait.md#run-the-bound-wait).
 

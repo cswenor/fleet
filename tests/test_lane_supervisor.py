@@ -16,7 +16,7 @@ from test_github_api import budget, response
 
 from fleet import (
     central, cli, commands, critical_path, deployment, dispatcher, github_api, health, lane_import, lanelog, launcher,
-    mailbox, relays, snapshot, state, supervisor,
+    lane_threads, mailbox, relays, snapshot, stall_notices, state, supervisor, watcher,
 )
 from fleet.commands import CommandError
 
@@ -45,6 +45,8 @@ class LaneSupervisorTests(unittest.TestCase):
         self.trees = [{'id': tree, 'path': path, 'repoId': 'scratch'}
                       for tree, path in (('left', self.a), ('right', self.b))]
         self.terminals = []
+        self.screens = {}
+        self.screen_rows = {}
         self.inventory_omitted = []
         self.main = {'state': 'up', 'incarnation_id': 'main-inc'}
         self.strict_main = None
@@ -58,7 +60,12 @@ class LaneSupervisorTests(unittest.TestCase):
 
 
     def run_cli(self, *args):
-        def native(_, group, verb, *rest):
+        def native(_, group, verb, *rest, **kwargs):
+            if (group, verb) == ('terminal', 'read'):
+                return {'terminal': {'handle': rest[1], 'source': 'screen', 'tail': self.screens[rest[1]],
+                                     'tailRows': self.screen_rows.get(rest[1])}}
+            if (group, verb) == ('terminal', 'show'):
+                return {'terminal': next(pane for pane in self.terminals if pane['handle'] == rest[1])}
             if (group, verb) == ('worktree', 'list'):
                 return {'worktrees': self.trees}
             if (group, verb) == ('terminal', 'list'):
@@ -78,6 +85,7 @@ class LaneSupervisorTests(unittest.TestCase):
               patch('fleet.config.load', return_value=self.c),
               patch.object(health, 'orca', side_effect=native),
               patch.object(launcher, 'orca', side_effect=native),
+              patch.object(stall_notices, 'orca', side_effect=native),
               patch.object(launcher, 'require_descriptor_exec'),
               patch.object(health, 'coordinator', side_effect=lambda _, require_current_agent=False:
                            (self.strict_main if require_current_agent else None) or self.main),
@@ -104,12 +112,14 @@ class LaneSupervisorTests(unittest.TestCase):
         self.assertEqual(after, before)
         return view
 
-    def dispatch(self, *, accepted=False):
+    def dispatch(self, *, accepted=False, task=False):
         with lanelog.locked(self.c, self.a, existing=True) as log:
             reserved = log.append('reserve', {'launch_id': 'L', 'ref': 'TASK-1',
                                   'session_id': 'S', 'request': {'argv': ['omp', '--session-id', 'S'],
                                   'journal_dir': '/journal', 'authority': {'id': 'approved'},
-                                  'branch': 'task-1-builder', 'worktree': 'left'}}, expected_seq=1)
+                                  'branch': 'task-1-builder', 'worktree': 'left',
+                                  **({'run': self.run_id, 'repo_id': self.github['repo_id']} if task else {}),
+                                  }}, expected_seq=1)
             pending = log.append('dispatch_intent', {'launch_id': 'L', 'intent': {
                 'mode': 'create', 'slot': reserved.slot, 'session_id': 'S', 'worktree': 'left'}},
                 expected_seq=reserved.seq)
@@ -807,6 +817,191 @@ class LaneSupervisorTests(unittest.TestCase):
                        expected_seq=started.seq)
         self.observe()
         self.assertEqual([pr['number'] for pr in state.read(self.c, 'snapshot')['orphan_prs']], [11, 12])
+
+    def stall_lane(self):
+        self.dispatch(accepted=True, task=True)
+        with lanelog.locked(self.c, self.a, existing=True) as log:
+            lane = log.snapshot()
+            lane = log.append('started', {**lanelog._launch_observation(lane),
+                              'proof': {'source': 'omp_session_header', 'session_id': lane.session_id}},
+                              expected_seq=lane.seq)
+        self.terminals = [{'handle': 'pane', 'worktreeId': 'left', 'worktreePath': self.a,
+                           'incarnationId': 'exact', 'connected': True, 'agentIdentity': 'omp'}]
+        self.screens['pane'] = [' π > ◑ Sol >', '╰─', ' ']
+        self.github['prs'] = [self.orphan_pr() | {'head_in_project': True, 'checks': []},
+                              self.orphan_pr(number=12) | {'checks': []}]
+        self.c['coordinator']['escalation_run'] = 'run_escalation'
+        return lane
+
+    def serve_stalls(self):
+        code, out, err = self.run_cli('serve', '--once', '--no-deliver')
+        self.assertEqual(code, 0, err)
+        return json.loads(out)['delivery_failures']
+
+    def test_stall_notices_on_real_cli_path_with_simulated_lane(self):
+        lane = self.stall_lane()
+        # A fixed whole-second wall clock gives exact milliseconds at the boundary.
+        baseline = int(lane.accepted_at) + 1
+        now = baseline + 600
+        messages = []
+
+        def send(_, verb, *argv, before_submit, **_kwargs):
+            self.assertEqual(verb, 'send')
+            before_submit()
+            record = state.read(self.c, 'stall-notifications')[self.a]
+            message = dict(zip(argv[::2], argv[1::2]))
+            self.assertEqual(record['notice' if message['--type'] == 'status' else 'escalation'], {})
+            messages.append(message)
+            return {'message': {'id': f'msg_{len(messages)}'}}
+
+        with patch.object(mailbox, 'request', side_effect=send), \
+                patch.object(stall_notices.time, 'time', side_effect=lambda: now):
+            self.terminals[0]['lastOutputAt'] = (baseline + 1) * 1000
+            self.assertEqual(self.serve_stalls(), [])
+            self.assertEqual(messages, [])
+            now += 1
+            self.assertEqual(self.serve_stalls(), [])
+            self.assertEqual(messages[0]['--run'], 'run-scratch')
+            now += 1799
+            self.assertEqual(self.serve_stalls(), [])
+            self.assertEqual(len(messages), 1)
+            now += 1
+            # A stale/replaced pane must not borrow this launch's elapsed timer.
+            self.terminals[0]['incarnationId'] = 'replacement'
+            self.assertEqual(self.serve_stalls(), [])
+            self.assertEqual(len(messages), 1)
+            self.terminals[0]['incarnationId'] = 'exact'
+            self.assertEqual(self.serve_stalls(), [])
+            self.assertEqual(self.serve_stalls(), [])
+            self.assertEqual([m['--type'] for m in messages], ['status', 'question'])
+            self.assertEqual([m['--to'] for m in messages], ['run:run-scratch', 'run:run_escalation'])
+            self.assertEqual(messages[-1]['--run'], 'run_escalation')
+            self.assertEqual(messages[0]['--subject'], 'Stalled: owner/scratch left TASK-1')
+            self.assertIn('PR: #11\nIdle minutes: 10.0', messages[0]['--body'])
+
+            # A new stall after observed progress gets its own fresh timer.
+            self.screens['pane'][0] = ' ⠙ 1s > ◑ Sol >'
+            self.assertEqual(self.serve_stalls(), [])
+            self.screens['pane'][:1] = ['Codex error event: token=fixture-secret', ' π > ◑ Sol >']
+            self.terminals[0]['lastOutputAt'] = now * 1000
+            self.assertEqual(self.serve_stalls(), [])
+            self.assertEqual([m['--type'] for m in messages], ['status', 'question', 'status'])
+            self.assertIn('Idle minutes: 0.0\nError: Codex error event', messages[-1]['--body'])
+            self.assertNotIn('fixture-secret', messages[-1]['--body'])
+
+    def test_stall_notices_exclude_covered_settled_and_parked_lanes(self):
+        lane = self.stall_lane()
+        self.terminals[0]['lastOutputAt'] = (lane.accepted_at + 1) * 1000
+        with patch.object(mailbox, 'request') as send, \
+                patch.object(stall_notices.time, 'time', return_value=lane.accepted_at + 2401):
+            self.screens['pane'][0] += ' ⚙ 1'
+            self.assertEqual(self.serve_stalls(), [])
+            self.screens['pane'][0] = ' π > ◑ Sol >'
+            lease = Path(watcher._watch_state(self.c, 11, 123)['_state'])
+            with state.lock({'_state': lease}, 'active'):
+                self.assertEqual(self.serve_stalls(), [])
+            name, attempt = lane_threads._read_attempt(self.c, lane)
+            state.write(self.c, name, {**attempt, 'result': {'settled_at': lane.accepted_at + 60}})
+            self.assertEqual(self.serve_stalls(), [])
+            with lanelog.locked(self.c, self.a, existing=True) as log:
+                log.append('parked', {**lanelog._launch_observation(lane), 'resume_note': 'note'},
+                           expected_seq=lane.seq)
+            self.assertEqual(self.serve_stalls(), [])
+        send.assert_not_called()
+
+    def test_recovered_provider_error_above_new_output_is_not_current(self):
+        lane = self.stall_lane()
+        now = int(lane.accepted_at) + 1
+        self.screens['pane'].insert(0, 'Codex error event')
+        self.terminals[0]['lastOutputAt'] = now * 1000
+
+        def send(*_, before_submit, **_kwargs):
+            before_submit()
+            return {'message': {'id': 'msg_ok'}}
+
+        with patch.object(mailbox, 'request', side_effect=send) as native, \
+                patch.object(stall_notices.time, 'time', side_effect=lambda: now):
+            for footer in (' ⠙ 1s > ◑ Sol >', ' π > ◑ Sol > ⚙ 1'):
+                self.screens['pane'][1] = footer
+                self.assertEqual(self.serve_stalls(), [])
+            native.assert_not_called()
+            self.screens['pane'][1] = ' π > ◑ Sol >'
+            self.assertEqual(self.serve_stalls(), [])
+            native.assert_called_once()
+            # Progress arrives while the old error remains in the last screen rows.
+            now += 1800
+            self.screens['pane'].insert(1, 'Recovered; the patch is ready.')
+            self.terminals[0]['lastOutputAt'] = now * 1000
+            self.assertEqual(self.serve_stalls(), [])
+            native.assert_called_once()
+            self.assertEqual(state.read(self.c, 'stall-notifications'), {})
+
+    def test_stall_notice_reconciles_pending_receipt_without_resending(self):
+        lane = self.stall_lane()
+        self.screens['pane'].insert(0, 'Codex error event')
+        now = int(lane.accepted_at) + 1
+        completed = False
+        types = []
+
+        def request(_, verb, *argv, before_submit=None, **_kwargs):
+            if verb == 'request-show':
+                self.assertEqual(argv, ('--request', 'native-id'))
+                return {'requestId': 'native-id', 'method': 'orchestration.send',
+                        'state': 'completed' if completed else 'pending',
+                        'receipt': {'message': {'id': 'msg_status'}}}
+            before_submit()
+            kind = dict(zip(argv[::2], argv[1::2]))['--type']
+            types.append(kind)
+            if kind == 'status':
+                raise CommandError('lost reply', ambiguous_request_id='native-id')
+            return {'message': {'id': 'msg_question'}}
+
+        with patch.object(mailbox, 'request', side_effect=request), \
+                patch.object(stall_notices.time, 'time', side_effect=lambda: now):
+            self.assertEqual(self.serve_stalls(), ['TASK-1 stall observation or notice unavailable'])
+            self.assertEqual(self.serve_stalls(), [])
+            completed = True
+            now += 30
+            self.assertEqual(self.serve_stalls(), [])
+            now += 1799
+            self.assertEqual(self.serve_stalls(), [])
+            self.assertEqual(types, ['status'])
+            now += 1
+            self.assertEqual(self.serve_stalls(), [])
+            self.assertEqual(types, ['status', 'question'])
+
+    def test_wrapped_provider_diagnostic_is_current_at_end_of_transcript(self):
+        lane = self.stall_lane()
+        now = int(lane.accepted_at) + 1
+        self.terminals[0]['lastOutputAt'] = now * 1000
+        self.screens['pane'][:0] = ['✖ Rate limit exceeded: detail', 'wrapped detail']
+        self.screen_rows['pane'] = [{'wrapped': flag} for flag in (False, True, False, False, False)]
+
+        def send(*_, before_submit, **_kwargs):
+            before_submit()
+            return {'message': {'id': 'msg_ok'}}
+
+        with patch.object(mailbox, 'request', side_effect=send) as native, \
+                patch.object(stall_notices.time, 'time', return_value=now):
+            self.assertEqual(self.serve_stalls(), [])
+            native.assert_called_once()
+            self.assertIn('Error: Rate limit exceeded', native.call_args.args[-1])
+            self.assertNotIn('wrapped detail', native.call_args.args[-1])
+
+    def test_stall_notice_lost_response_does_not_resend(self):
+        self.stall_lane()
+        self.screens['pane'] = ['[Uncaught Exception] Error: private payload',
+                                '  at readNative', 'bash-5.3$']
+        self.terminals[0]['agentIdentity'] = None
+
+        def lost(*_, before_submit, **_kwargs):
+            before_submit()
+            raise CommandError('lost reply')
+
+        with patch.object(mailbox, 'request', side_effect=lost) as send:
+            self.assertEqual(self.serve_stalls(), ['TASK-1 stall observation or notice unavailable'])
+            self.assertEqual(self.serve_stalls(), [])
+        send.assert_called_once()
 
     def test_opt_in_notifies_once_per_revision_even_across_restarts(self):
         pr = self.orphan_pr()
