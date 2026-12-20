@@ -57,9 +57,13 @@ def _current(c, row):
 
 
 def _observe(c, slot, lane, covered):
+    before = orca(c, 'terminal', 'show', '--terminal', lane.terminal, timeout=5)['terminal']
     screen = orca(c, 'terminal', 'read', '--terminal', lane.terminal, '--screen', timeout=5)['terminal']
     terminal = orca(c, 'terminal', 'show', '--terminal', lane.terminal, timeout=5)['terminal']
-    if (screen.get('source') != 'screen' or screen.get('handle') != lane.terminal
+    # Orca returns screen and output timestamp separately. Don't associate the
+    # earlier screen with a newer boundary if the pane advanced during capture.
+    if (any(before.get(key) != terminal.get(key) for key in ('handle', 'incarnationId', 'lastOutputAt'))
+            or screen.get('source') != 'screen' or screen.get('handle') != lane.terminal
             or terminal.get('handle') != lane.terminal or terminal.get('incarnationId') != lane.incarnation
             or terminal.get('worktreePath') != slot or terminal.get('worktreeId') != lane.request['worktree']
             or terminal.get('connected') is not True or terminal.get('orphaned')):
@@ -176,8 +180,6 @@ def notify(c, snapshot):
                 elif newer:
                     previous['output_at'] = stamp
                     state.write(c, 'stall-notifications', episodes)
-                if previous and signature != previous['signature']:
-                    continue  # Do not escalate a different, unproven signature.
             episode = previous or {'launch_id': lane.launch_id, 'signature': signature, 'output_at': stamp}
             notice = episode.get('notice')
             if notice is not None and 'at' not in notice and (request_id := notice.get('request_id')):

@@ -47,6 +47,7 @@ class LaneSupervisorTests(unittest.TestCase):
         self.terminals = []
         self.screens = {}
         self.screen_rows = {}
+        self.on_screen_read = None
         self.inventory_omitted = []
         self.main = {'state': 'up', 'incarnation_id': 'main-inc'}
         self.strict_main = None
@@ -62,10 +63,15 @@ class LaneSupervisorTests(unittest.TestCase):
     def run_cli(self, *args):
         def native(_, group, verb, *rest, **kwargs):
             if (group, verb) == ('terminal', 'read'):
-                return {'terminal': {'handle': rest[1], 'source': 'screen', 'tail': self.screens[rest[1]],
+                tail = self.screens[rest[1]]
+                if callback := self.on_screen_read:
+                    self.on_screen_read = None
+                    tail = tail.copy()
+                    callback()
+                return {'terminal': {'handle': rest[1], 'source': 'screen', 'tail': tail,
                                      'tailRows': self.screen_rows.get(rest[1])}}
             if (group, verb) == ('terminal', 'show'):
-                return {'terminal': next(pane for pane in self.terminals if pane['handle'] == rest[1])}
+                return {'terminal': next(pane for pane in self.terminals if pane['handle'] == rest[1]).copy()}
             if (group, verb) == ('worktree', 'list'):
                 return {'worktrees': self.trees}
             if (group, verb) == ('terminal', 'list'):
@@ -908,12 +914,17 @@ class LaneSupervisorTests(unittest.TestCase):
             self.assertEqual(self.serve_stalls(), [])
             self.assertIn('Error: none observed', messages[-1]['--body'])
 
-            # Main would expect the first escalation now; the error starts a new timer instead.
+            # The error appears between the screen read and timestamp recheck.
+            # Do not associate the old idle screen with the new output boundary.
             now += 1800
-            self.screens['pane'].insert(0, 'Codex error event: private details')
+
+            def new_output():
+                self.screens['pane'].insert(0, 'Codex error event: private details')
+                self.terminals[0]['lastOutputAt'] = now * 1000
+
+            self.on_screen_read = new_output
             self.assertEqual(self.serve_stalls(), [])
             self.assertEqual(len(messages), 1)
-            self.terminals[0]['lastOutputAt'] = now * 1000
             self.assertEqual(self.serve_stalls(), [])
             self.assertIn('Error: Codex error event', messages[-1]['--body'])
 
@@ -935,6 +946,15 @@ class LaneSupervisorTests(unittest.TestCase):
             self.assertEqual(self.serve_stalls(), [])
             self.assertEqual([m['--type'] for m in messages], ['status', 'status', 'question', 'status'])
             self.assertIn('Error: Provider error', messages[-1]['--body'])
+
+            # A different screen at the same timestamp can't prove a fresh
+            # episode, but the still-stalled lane must not lose escalation.
+            now += 1800
+            self.screens['pane'][0] = 'Rate limit exceeded'
+            self.assertEqual(self.serve_stalls(), [])
+            self.assertEqual([m['--type'] for m in messages],
+                             ['status', 'status', 'question', 'status', 'question'])
+            self.assertIn('Error: Rate limit exceeded', messages[-1]['--body'])
 
     def test_stall_notice_requires_recorded_canonical_thread(self):
         self.stall_lane(recorded=False)
