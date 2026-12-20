@@ -134,6 +134,16 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
++**TASK-656 (owner via Hestia `msg_f080d4de173a`):** Main must not request a
++[review override](../.omp/skills/fleet/SKILL.md#review-overrides) while an
++exact-head `codex-review` or `app-approval` check is pending, or before an
++ambiguous verdict reaches the bot's explicit human handoff. Email Sherpa
++[#1036](https://github.com/swenor-consulting/email-sherpa/pull/1036) and
++[#1055](https://github.com/swenor-consulting/email-sherpa/pull/1055) approved
++after automatic re-review; [#1038](https://github.com/swenor-consulting/email-sherpa/pull/1038)
++explicitly waited for a human. Existing override authority and publication gates
++are unchanged.
+
 **TASK-650 (owner via Hestia `msg_cf84ecfad3f3`):** The shared
 [review policy calibration examples](../.omp/skills/fleet/references/review-policy.md#calibration-examples-from-owner-overrides)
 distinguish advisory P2 edge cases from blocking P0/P1 harm, alongside the
