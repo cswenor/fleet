@@ -53,7 +53,7 @@ class LaneThreadTests(unittest.TestCase):
         self.handoff = self.enterContext(patch.object(lane_completion, 'select_handoff', return_value='merged-next'))
         self.delivered = []
 
-    def start_lane(self, pane, ref, launch_id, session_id):
+    def start_lane(self, pane, ref, launch_id, session_id, *, base_head=None):
         slot, tree = pane['worktreePath'], pane['worktreeId']
         key = state.slot_key(slot)
         with lanelog.locked(self.c, slot) as log:
@@ -66,7 +66,8 @@ class LaneThreadTests(unittest.TestCase):
                                    'authority': {'executable': '/bin/omp', 'file_identity': [1, 2, 3, 4]},
                                    'run': 'run_test', 'pad_workspace': 'scratch',
                                    'pad_workspace_id': 'workspace', 'pad_item_id': 'item',
-                                   'repo': 'owner/project', 'repo_id': 123}}, expected_seq=1)
+                                   'repo': 'owner/project', 'repo_id': 123,
+                                   **({'base_head': base_head} if base_head else {})}}, expected_seq=1)
             pending = log.append('dispatch_intent', {'launch_id': launch_id, 'intent': {
                 'mode': 'create', 'slot': key, 'session_id': session_id, 'worktree': tree,
             }}, expected_seq=2)
@@ -376,7 +377,7 @@ class LaneThreadTests(unittest.TestCase):
                 self.native.assert_not_called()
                 name.write_bytes(prior)
 
-    def park_checkout(self):
+    def park_checkout(self, *, record_base=False):
         def git(*args):
             return subprocess.check_output(['git', *args], cwd=self.slot, text=True,
                                            stderr=subprocess.PIPE).strip()
@@ -389,8 +390,12 @@ class LaneThreadTests(unittest.TestCase):
         os.utime(tracked, (1_000_000_000, 1_000_000_000))
         git('add', 'tracked')
         git('commit', '-m', 'Initial')
+        head = git('rev-parse', 'HEAD')
+        if record_base:
+            self.c['_state'] = str(Path(self.slot, 'base-state'))
+            self.lane = self.start_lane(self.pane, 'TASK-1', 'base-launch', 'uuid', base_head=head)
         self.remote = {'databaseId': 123, 'ref': {'name': 'task-1', 'prefix': 'refs/heads/',
-                                                 'target': {'oid': git('rev-parse', 'HEAD')}}}
+                                                 'target': {'oid': head}}}
         self.github = self.enterContext(patch.object(lane_threads, 'gh', return_value={
             'data': {'repository': self.remote}}))
         self.enterContext(patch.object(lane_threads, 'run', side_effect=run))
@@ -405,6 +410,72 @@ class LaneThreadTests(unittest.TestCase):
 
     def park(self, note='resume'):
         return self.thread('parked', resume_note=note)
+
+    def invoke_cli(self, *args, error=None):
+        stdout, stderr = StringIO(), StringIO()
+        with (patch('fleet.config.load', return_value=self.c),
+              patch.object(sys, 'argv', ['fleet', *args]),
+              redirect_stdout(stdout), redirect_stderr(stderr)):
+            code = cli.main()
+        self.assertEqual(code, 2 if error else 0, stderr.getvalue())
+        if error:
+            self.assertIn(error, stderr.getvalue())
+            return
+        return json.loads(stdout.getvalue())
+
+    def test_absent_remote_parks_and_retires_at_recorded_base_via_cli(self):
+        git, tracked, note = self.park_checkout(record_base=True)
+        head = git('rev-parse', 'HEAD')
+        original_ref = self.remote['ref']
+        park = ('thread', 'parked', 'TASK-1', '--resume-note', 'resume')
+        for remote, reason in (
+            ({'databaseId': 123}, 'HEAD pushed'),
+            ({'databaseId': 999, 'ref': None}, 'repository ID recorded at launch'),
+            ({'databaseId': 123, 'ref': original_ref | {'target': {'oid': 'f' * 40}}}, 'HEAD pushed'),
+        ):
+            with (self.subTest(remote=remote),
+                  patch.dict(self.github.return_value, {'data': {'repository': remote}})):
+                self.invoke_cli(*park, error=reason)
+        self.remote['ref'] = None
+        with patch.dict(self.github.return_value, {'errors': [{'message': 'incomplete lookup'}]}):
+            self.invoke_cli(*park, error='repository ID recorded at launch')
+        with patch.dict(note, {'item_id': 'elsewhere'}):
+            self.invoke_cli(*park, error='exact resume-note comment')
+        tracked.write_text('dirty\n')
+        self.invoke_cli(*park, error='clean tracked worktree')
+        tracked.write_text('initial\n')
+        self.assertNotIn('park', self.receipt())
+        self.native.assert_not_called()
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
+
+        parked = self.invoke_cli(*park)
+        self.assertEqual(parked['remote_branch_absent'], {
+            'repo': 'owner/project', 'repo_id': 123, 'ref': 'refs/heads/task-1', 'base_head': head,
+        })
+        self.assertEqual(self.receipt()['park']['remote_branch_absent'], parked['remote_branch_absent'])
+        self.assertIn('No remote branch: owner/project (ID 123) refs/heads/task-1', self.delivered[-1]['--body'])
+        self.assertNotIn('WIP is pushed', parked['body'])
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'PARKED')
+        self.assertEqual(self.invoke_cli(*park), parked)
+        self.assertEqual(len(self.delivered), 1)
+        self.assertEqual(self.retire_park_via_cli()['phase'], 'FREE')
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).released_completion['base_head'], head)
+
+    def assert_absent_remote_requires_push(self):
+        self.remote['ref'] = None
+        self.invoke_cli('thread', 'parked', 'TASK-1', '--resume-note', 'resume', error='HEAD pushed')
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
+        self.assertNotIn('park', self.receipt())
+        self.native.assert_not_called()
+
+    def test_absent_remote_refuses_without_recorded_base(self):
+        self.park_checkout()
+        self.assert_absent_remote_requires_push()
+
+    def test_absent_remote_refuses_unique_local_commit(self):
+        git, _, _ = self.park_checkout(record_base=True)
+        git('commit', '--allow-empty', '-m', 'Unique local work')
+        self.assert_absent_remote_requires_push()
 
     def test_cross_repo_note_cannot_park_only_the_pushed_fleet_checkout(self):
         _, _, note = self.park_checkout()
@@ -459,18 +530,7 @@ class LaneThreadTests(unittest.TestCase):
 
         self.github.side_effect = github
 
-        def invoke(*args, error=None):
-            stdout, stderr = StringIO(), StringIO()
-            with (patch('fleet.config.load', return_value=self.c),
-                  patch.object(sys, 'argv', ['fleet', *args]),
-                  redirect_stdout(stdout), redirect_stderr(stderr)):
-                code = cli.main()
-            self.assertEqual(code, 2 if error else 0, stderr.getvalue())
-            if error:
-                self.assertIn(error, stderr.getvalue())
-                return
-            return json.loads(stdout.getvalue())
-
+        invoke = self.invoke_cli
         park = ('thread', 'parked', 'TASK-1', '--resume-note', 'resume')
         cross = (*park, '--repo-checkout', str(checkout))
         pause = self.thread('result', body='Paused with the bot PR open.')
@@ -524,6 +584,14 @@ class LaneThreadTests(unittest.TestCase):
         invoke(*park, '--repo-checkout', str(scratch), error='different checkout')
         self.assertEqual(len(self.delivered), 2)
 
+        self.assertEqual(self.retire_park_via_cli()['phase'], 'FREE')
+        self.c['builder']['max'] = 1
+        lanes = launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_parked=True)
+        self.assertEqual(lanes[self.slot].released_completion['branch'], 'task-1')
+        self.assertEqual((fleet_local.read_text(), (checkout / 'keep').read_text()),
+                         ('Fleet local file', 'Bot local file'))
+
+    def retire_park_via_cli(self):
         tree = {'id': 'tree', 'path': self.slot}
         pane = self.pane | {'tabId': 'tab', 'leafId': 'leaf'}
         process = {'pid': 24, 'start': '12', 'boot_id': 'boot', 'tty': '7', 'pgrp': '24'}
@@ -542,13 +610,7 @@ class LaneThreadTests(unittest.TestCase):
                             'exitCode': 0, 'exitCause': {'kind': 'exited', 'exitCode': 0}}},
                   {'terminal': pane | {'connected': False, 'writable': False}},
               ])):
-            retired = invoke('retire', '--slot', self.slot, '--launch', self.lane.launch_id)
-        self.assertEqual(retired['phase'], 'FREE')
-        self.c['builder']['max'] = 1
-        lanes = launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_parked=True)
-        self.assertEqual(lanes[self.slot].released_completion['branch'], 'task-1')
-        self.assertEqual((fleet_local.read_text(), (checkout / 'keep').read_text()),
-                         ('Fleet local file', 'Bot local file'))
+            return self.invoke_cli('retire', '--slot', self.slot, '--launch', self.lane.launch_id)
 
     def test_park_records_once_and_finishes_after_append_failure(self):
         git, _, _ = self.park_checkout()

@@ -496,6 +496,7 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
     if (run(['git', 'symbolic-ref', 'HEAD'], slot).strip() != ref
             or run(['git', 'rev-parse', 'HEAD'], slot).strip() != destination):
         raise ValueError(f'launch withheld: next-piece checkout changed during preparation: {branch}')
+    return destination
 
 
 def _ordinary_git_env():
@@ -572,7 +573,7 @@ def _check_prepared_ordinary_checkout(slot, branch, *, keep_uncommitted):
 def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False,
                     next_piece_branch=None, next_piece_candidates=(), resume_branch=None,
                     merged_piece=None):
-    """Return branch, inventory (selected proof on dry run), and fresh-piece repo ID if any."""
+    """Return branch, inventory (selected proof on dry run), next-piece repo ID, and verified base."""
     env = _ordinary_git_env()
 
     def git(*args, **kwargs):
@@ -644,7 +645,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
                                        next_piece_candidates, dry_run=dry_run)
         # Published ignore rules determine what the fresh builder can see.
         return (next_piece_branch, selected if dry_run else _untracked(slot),
-                next_piece_candidates[0]['main_repo_id'])
+                next_piece_candidates[0]['main_repo_id'], None)
     # Task-thread readers trim branch output; refuse an identity they cannot recover.
     if raw_branch != current:
         raise ValueError('launch withheld: branch name contains surrounding whitespace')
@@ -655,9 +656,9 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         proof = _continuation_merge(c, merged_piece)
         launch_id = merged_piece['launch_id']
         branch = f'{ref.lower()}-piece-{launch_id}'
-        _prepare_next_piece(c, slot, current, {'id': launch_id}, branch, (proof,), dry_run=False,
-                            retired_pr_head=merged_piece['head_sha'])
-        return branch, _untracked(slot, env=env), proof['main_repo_id']
+        base = _prepare_next_piece(c, slot, current, {'id': launch_id}, branch, (proof,), dry_run=False,
+                                   retired_pr_head=merged_piece['head_sha'])
+        return branch, _untracked(slot, env=env), proof['main_repo_id'], base
     if resume_branch is not None and current != resume_branch:
         raise ValueError(f'launch withheld: PARK resume requires checked-out branch {resume_branch}; '
                          f'found {current}. Switch the lane back to {resume_branch} and retry')
@@ -670,6 +671,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
                 raise ValueError(f'launch withheld: PARK resume requires checked-out branch {expected}; '
                                  f'found {current}. Switch the lane back to {expected} and retry')
         _require_ordinary_clean_tracked(slot, env, keep_uncommitted=keep_uncommitted)
+        origin_main = None
         if logged and resume_branch is None:
             _check_launch_origin(c, slot, purpose='ordinary launch', env=env)
             merged = merged_prs(current)
@@ -684,7 +686,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
                     raise ValueError('configured project rules_file is absent in preserved worktree')
             else:
                 _rules_after_checkout(c, slot, 'HEAD', env=env)
-        return current, None if dry_run else _untracked(slot, env=env), None
+        return current, None if dry_run else _untracked(slot, env=env), None, origin_main
     _check_branch_git_context(slot, env, switching=True)
     disk = os.fsencode(slot)
     head_tree = git('ls-tree', '-r', '-t', '-z', '--full-tree', 'HEAD', text=False)
@@ -754,7 +756,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         if dry_run:
             if c.get('builder', {}).get('rules_file'):
                 _rules_after_checkout(c, slot, commit, env=env)
-            return branch, None, None
+            return branch, None, None, None
         # The new branch's ignore rules can hide files from the prompt inventory.
         inventory = _untracked(slot, env=env)
         switch = ('switch', '--no-recurse-submodules', '--no-overwrite-ignore')
@@ -768,7 +770,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
             if git('rev-parse', 'HEAD').strip() != commit:
                 raise ValueError(f'launch withheld: task branch {branch} changed during checkout')
             _check_launch_origin(c, slot, purpose='ordinary launch', env=env)
-        return branch, inventory, None
+        return branch, inventory, None, origin_main if commit == origin_main else None
 
 
 def _imported_lane(c, log, path):
@@ -1042,7 +1044,8 @@ def _require_fresh_dispatch_quota(c, quota_snapshot):
 
 
 def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session_dir, executable_id,
-                     command, item, repo_id, *, quota_snapshot, resume_parked=False, continue_merged=False):
+                     command, item, repo_id, *, quota_snapshot, base_head=None,
+                     resume_parked=False, continue_merged=False):
     path = w['path']
     intent = {'mode': 'create', 'slot': state.slot_key(path),
               'session_id': session_id, 'worktree': w['id']}
@@ -1053,6 +1056,8 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
                'auto_merge': c.get('publication', {}).get('mode') == 'auto_merge',
                'pad_workspace_id': item.get('workspace_id'), 'pad_item_id': item.get('id'),
                'authority': {'executable': argv[0], 'file_identity': executable_id}}
+    if base_head is not None:
+        request['base_head'] = base_head
     # Reserve once against fresh native inventory; never wait using an old sample.
     with state.lock(c, 'lane-admission', track_holder=False):
         folds = _lane_admission(c, ref, path, selected=path, writer=log, resume_parked=resume_parked,
@@ -1232,9 +1237,11 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False,
             run(c['hooks']['before_launch'], w['path'])
         preparation.update(slot=w['path'], worktree=w, stage='prepared')
         preparation.update(stage='preparation-attempted', action='task-branch')
-        branch, (untracked_files, untracked_count), piece_repo_id = _prepare_branch(
+        branch, (untracked_files, untracked_count), piece_repo_id, base_head = _prepare_branch(
             c, ref, item, w['path'], keep_uncommitted=_keep_uncommitted,
             resume_branch=park['branch'] if park is not None else None, merged_piece=merged)
+        if park is not None and park.get('repo_id') == repo_id:
+            base_head = park['base_head']  # A resumed task tip can contain prior WIP.
         tracked_files = _tracked(w['path']) if _keep_uncommitted else []
         w = dict(w, branch=branch)
         preparation.update(worktree=w, branch=branch, stage='prepared')
@@ -1362,7 +1369,7 @@ If acknowledgement exits 4 / "launch publishing; retry", its tiny publication lo
 Do not re-wait before acting on received instructions/events. Also inspect ALL other native inbox message types at natural checkpoints: thread check covers only Fleet-managed steering, does not consume native mail, and does not replace thread wait for decision replies or native inbox inspection for other mail. Acknowledgment records processing, not mere reading. Sender IDs are advisory, not authentication. Priority steering is refused BEFORE side effects: the stock interrupt probe injected text into a running child's PTY, not structured steering, so no safe stock path is proven. Normal steering never uses terminal input. These bounded waits plus actionable checkpoints are event-driven, not repeated model-turn status polling, and override any older foreground-only or longer-wait instruction in the footer.
 Plan fresh-context handoffs at clean commit or major review boundaries; do not wait for a supervisor turn-count notice. Keep working and watching any open PR until Main can cover it and approves a cooperative PARK on this ref, or until ordinary FRESH-READY completion. Keep the same branch and PR; put the full pushed head, review/CI state, pending gates, and first action on Pad. Do not interrupt work, freeze the PR, or park with an unanswered decision.
 {stop_instruction}
-On a durable PARK request: finish your current step, commit and push WIP to this task branch, and write a concrete Pad resume-note comment on {ref}. Make {parked_command} --resume-note COMMENT_ID your last lane action, then end your turn: no further tool calls or background jobs, never wait on your own terminal/idle state or send input to your own terminal. It verifies a clean tree and remote branch head, records explicit park completion without a merge, and reports PARKED to Main. {'After retirement Main may reassign the slot or confirm a fresh same-ref launch with --resume-parked.' if logged else 'Main may retire and reassign the slot; resuming work requires a Main-confirmed fresh session.'} This replaces older raw-status-only PARK instructions in a project footer.
+On a durable PARK request: finish your current step, commit and push any WIP to this task branch, and write a concrete Pad resume-note comment on {ref}. Make {parked_command} --resume-note COMMENT_ID your last lane action, then end your turn: no further tool calls or background jobs, never wait on your own terminal/idle state or send input to your own terminal. Fleet requires clean tracked files and a matching remote branch head{' or proof the GitHub task branch is absent and HEAD is at the recorded launch base' if logged else ''}. It records explicit park completion without a merge and reports PARKED to Main. {'After retirement Main may reassign the slot or confirm a fresh same-ref launch with --resume-parked.' if logged else 'Main may retire and reassign the slot; resuming work requires a Main-confirmed fresh session.'} This replaces older raw-status-only PARK instructions in a project footer.
 {b['footer']}
 '''
         verdicts = c.get('review', {}).get('accepted_verdicts')
@@ -1496,7 +1503,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                 raise ValueError('slot worktree identity changed during preparation; launch withheld')
             outcome = _dispatch_logged(c, log, w, native, ref, nonce, session_id, argv,
                                        session_dir, executable_id, command, item, repo_id,
-                                       quota_snapshot=fresh, resume_parked=resume_parked,
+                                       quota_snapshot=fresh, base_head=base_head, resume_parked=resume_parked,
                                        continue_merged=continue_merged)
             orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status',
                  'in-progress', '--comment', ref + ': fresh pinned builder launched')

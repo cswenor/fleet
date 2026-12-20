@@ -1127,12 +1127,14 @@ identity capture, ask Main to reconcile manually. An ambiguous native send
 also requires reconciliation. A launch
 cannot send both ready and needs-next reports.
 
-On a durable PARK/reassign request, commit and push WIP and write a concrete
+On a durable PARK/reassign request, commit and push any WIP and write a concrete
 resume-note comment on the current task. Run
 `fleet --config CONFIG thread parked REF --resume-note COMMENT_ID` as the last
 lane action, then end the turn. It requires the current opened primary attempt,
 unchanged live terminal ownership, no pending decisions, a clean tracked worktree,
-and local HEAD equal to the actual origin branch head (not a tracking cache).
+and a matching pushed task-branch head (not a tracking cache). In log mode, a
+[confirmed absent GitHub task branch at the recorded launch base](.omp/skills/fleet/references/quota-and-park.md#disposable-log-mode-park)
+also qualifies.
 Non-ignored untracked files are preserved regardless of age. Receipts/report
 bodies list up to 50 relative paths and the total count (`untracked_files`,
 `untracked_count` in the receipt). Launch refuses tracked changes, not untracked files.

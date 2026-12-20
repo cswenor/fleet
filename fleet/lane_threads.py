@@ -251,15 +251,18 @@ def _next(c, lane, slot, attempt, save, next_ref, body, pr):
     return report
 
 
-def _require_pushed(c, launch, head):
+def _park_remote_branch(c, launch, head):
     repo, repo_id, branch = launch.get('repo'), launch.get('repo_id'), launch['branch']
     if (not isinstance(repo, str) or repo.casefold() != c['repo'].casefold()
             or type(repo_id) is not int or repo_id < 1):
         raise ValueError('park requires the GitHub repository and ID recorded at launch')
-    _pushed_ref(c, repo, branch, head, repo_id=repo_id)
+    base = launch.get('base_head')
+    observed = _pushed_ref(c, repo, branch, head, repo_id=repo_id, allow_absent=head == base)
+    if observed is None:
+        return {'repo': repo, 'repo_id': repo_id, 'ref': f'refs/heads/{branch}', 'base_head': base}
 
 
-def _pushed_ref(c, repo, branch, head, *, repo_id=None):
+def _pushed_ref(c, repo, branch, head, *, repo_id=None, allow_absent=False):
     owner, name = repo.split('/', 1)
     query = ('query($owner: String!, $name: String!, $ref: String!) {'
              ' repository(owner: $owner, name: $name, followRenames: false) {'
@@ -269,11 +272,13 @@ def _pushed_ref(c, repo, branch, head, *, repo_id=None):
     remote = (result.get('data') or {}).get('repository') if not result.get('errors') else None
     observed_id = (remote or {}).get('databaseId')
     if repo_id is not None:
-        if observed_id != repo_id:
+        if type(observed_id) is not int or observed_id != repo_id:
             raise ValueError('park requires the GitHub repository ID recorded at launch')
     elif (type(observed_id) is not int or observed_id < 1
           or (remote.get('nameWithOwner') or '').casefold() != repo.casefold()):
         raise ValueError('park requires the exact GitHub repository named in the resume note')
+    if allow_absent and 'ref' in remote and remote['ref'] is None:
+        return None
     ref = remote.get('ref')
     if (not ref or ref.get('prefix') != 'refs/heads/' or ref.get('name') != branch
             or (ref.get('target') or {}).get('oid') != head):
@@ -444,17 +449,22 @@ def _park_evidence(c, lane, slot, resume_note, repo_checkout=None):
     dirty = 'park requires a clean tracked worktree; commit and push WIP first'
     proof, repo_files = None, ''
     verify_head = None
+    remote_absence = None
     if repo_checkout is None:
         if wip_lines:
             raise ValueError('park with a GitHub WIP resume-note line requires --repo-checkout')
         def verify_head(head):
-            _require_pushed(c, lane.request, head)
+            nonlocal remote_absence
+            remote_absence = _park_remote_branch(c, lane.request, head)
     else:
         checkout = _cross_repo_checkout(c, lane, repo_checkout)
         proof, repo_files = _cross_repo_wip(c, lane, checkout, wip_lines, f'cross-repo {dirty}')
     branch, head = _clean_checkout(slot, lane.request['branch'], verify_head, operation='park', dirty_error=dirty)
     files, fleet_files = _untracked(slot, label='Fleet' if proof else None)
-    return {'branch': branch, 'head': head, **files}, proof, fleet_files + repo_files
+    report = {'branch': branch, 'head': head, **files}
+    if remote_absence is not None:
+        report['remote_branch_absent'] = remote_absence
+    return report, proof, fleet_files + repo_files
 
 
 def _park(c, lane, slot, log, attempt, save, resume_note, repo_checkout=None):
@@ -491,8 +501,13 @@ def _park(c, lane, slot, log, attempt, save, resume_note, repo_checkout=None):
         if proof:
             report['repo_checkout'] = proof
             body += f'GitHub WIP: {proof["repo"]} {proof["branch"]} {proof["head"]}\n'
-        report['body'] = (body + 'Committed WIP is pushed; fresh session required for resume.'
-                          + file_listing)
+        absent = report.get('remote_branch_absent')
+        if absent:
+            body += (f'No remote branch: {absent["repo"]} (ID {absent["repo_id"]}) {absent["ref"]}; '
+                     f'HEAD matches launch base {absent["base_head"]}.\nFresh session required for resume.')
+        else:
+            body += 'Committed WIP is pushed; fresh session required for resume.'
+        report['body'] = body + file_listing
     _deliver(c, lane, slot, attempt, save, 'park', report, kind='status',
              subject=f'{lane.ref}: PARKED', label='Park report')
     log.append('parked', {'launch_id': lane.launch_id, 'resume_note': resume_note,

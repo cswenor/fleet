@@ -108,11 +108,11 @@ apply here. Record approvals in the assigned fleet Pad task comments.
   never substitute an ordinary status report.
 - On a durable quota PARK request for a [cross-repo bot task](../docs/main/launch-builders.md#review-bot-tasks-from-a-fleet-lane),
   follow that procedure's `thread parked --repo-checkout` form, not ordinary PARK.
-- For other durable quota PARK requests: finish the current step, commit and push WIP
-  to the task branch, write a concrete Pad resume comment, then make
-  `fleet --config CONFIG thread parked REF --resume-note COMMENT_ID` the last
-  lane action. It verifies clean tracked pushed WIP; all non-ignored untracked
-  files are preserved regardless of age and listed (up to 50 paths plus total).
+- For other durable quota PARK requests, follow [ordinary PARK](skills/fleet/references/quota-and-park.md#disposable-log-mode-park):
+  finish the current step, commit and push any WIP, and write a concrete Pad resume comment.
+  Make `fleet --config CONFIG thread parked REF --resume-note COMMENT_ID` the last lane
+  action. All non-ignored untracked files are preserved regardless of age and listed
+  (up to 50 paths plus total).
   Never stage/move/delete them. It records park completion and settles
   the attempt for guarded different-ref reassignment or Main-confirmed same-ref
   fresh resume on the parked branch. End the turn with a final

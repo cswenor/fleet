@@ -106,7 +106,8 @@ class RetirementTests(unittest.TestCase):
                         patch.object(restart.dispatcher, 'pad', side_effect=self.dispatcher_pad),
                         patch.object(restart.dispatcher, 'run', return_value='task-1'),
                         patch.object(restart.launcher, '_prepare_branch', side_effect=lambda *a, **k: (
-                            k['next_piece_branch'] or 'task-2', next(iter(k['next_piece_candidates']), None), None)),
+                            k['next_piece_branch'] or 'task-2', next(iter(k['next_piece_candidates']), None),
+                            None, None)),
                         patch.object(restart.launcher, 'orca', side_effect=self.orca),
                         patch.object(restart.launcher, 'launch', return_value={'id': 'new'})]
         for p in self.patches:
