@@ -150,7 +150,8 @@ class StallNoticeConfigTests(unittest.TestCase):
                     ('builder', 'stall_notify_seconds', True),
                     ('builder', 'stall_notify_seconds', 0),
                     ('coordinator', 'escalate_after_seconds', -1),
-                    ('coordinator', 'escalation_run', 'term_wrong')):
+                    ('coordinator', 'escalation_run', 'term_wrong'),
+                    ('coordinator', 'escalation_run', candidate['coordinator']['run'])):
                 with self.subTest(key=key, bad=bad):
                     path.write_text(yaml.safe_dump({
                         **candidate, section: {**candidate[section], key: bad}}))

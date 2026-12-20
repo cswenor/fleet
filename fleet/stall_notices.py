@@ -50,7 +50,8 @@ def _current(c, row):
             or lane.request.get('run') != c['coordinator']['run']):
         return None
     _, attempt = lane_threads._read_attempt(c, lane)
-    if 'park' in attempt or 'settled_at' in attempt.get('result', {}):
+    if (not attempt.get('recorded') or not attempt.get('thread_id')
+            or 'park' in attempt or 'settled_at' in attempt.get('result', {})):
         return None
     return lane
 
@@ -66,16 +67,17 @@ def _observe(c, slot, lane, covered):
     text = health.ANSI.sub('', '\n'.join(screen.get('tail', []))).rstrip()
     ui = health.omp_ui(text)
     if covered or ui in ('working', 'background', 'ask', 'dialog', 'draft'):
-        return False, None, None
+        return False, None, None, None
     now = time.time()
     stamp = terminal.get('lastOutputAt')
-    idle = (max(0, now - max(stamp / 1000, lane.accepted_at))
-            if type(stamp) in (int, float) and stamp > 0 else None)
+    if type(stamp) not in (int, float) or not 0 < stamp <= now * 1000:
+        stamp = None
+    idle = max(0, now - max(stamp / 1000, lane.accepted_at)) if stamp is not None else None
     marker = _error_marker(text, screen.get('tailRows'), ui)
     if marker and (terminal.get('agentIdentity') == 'omp' or marker.startswith('[')):
-        return True, idle, marker
+        return True, idle, marker, stamp
     if ui == 'idle' and idle is not None:
-        return idle >= c['builder'].get('stall_notify_seconds', 600), idle, None
+        return idle >= c['builder'].get('stall_notify_seconds', 600), idle, None, stamp
     return None
 
 
@@ -155,13 +157,28 @@ def notify(c, snapshot):
             observation = _observe(c, slot, lane, covered)
             if observation is None:
                 continue
-            stalled, idle, marker = observation
+            stalled, idle, marker, stamp = observation
             if not stalled:
                 if previous:
                     del episodes[slot]
                     state.write(c, 'stall-notifications', episodes)
                 continue
-            episode = previous or {'launch_id': lane.launch_id}
+            signature = marker.casefold() if marker else None
+            if previous:
+                boundary = previous.get('output_at')
+                newer = stamp is not None and (boundary is None or stamp > boundary)
+                if 'signature' not in previous:
+                    # Upgrade an existing receipt without duplicating its notice.
+                    previous.update(signature=signature, output_at=stamp)
+                    state.write(c, 'stall-notifications', episodes)
+                elif signature != previous['signature'] and newer and boundary is not None:
+                    previous = {}
+                elif newer:
+                    previous['output_at'] = stamp
+                    state.write(c, 'stall-notifications', episodes)
+                if previous and signature != previous['signature']:
+                    continue  # Do not escalate a different, unproven signature.
+            episode = previous or {'launch_id': lane.launch_id, 'signature': signature, 'output_at': stamp}
             notice = episode.get('notice')
             if notice is not None and 'at' not in notice and (request_id := notice.get('request_id')):
                 if receipt := mailbox.recover_send_receipt(c, request_id, timeout=5):

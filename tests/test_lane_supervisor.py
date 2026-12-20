@@ -818,13 +818,15 @@ class LaneSupervisorTests(unittest.TestCase):
         self.observe()
         self.assertEqual([pr['number'] for pr in state.read(self.c, 'snapshot')['orphan_prs']], [11, 12])
 
-    def stall_lane(self):
+    def stall_lane(self, *, recorded=True):
         self.dispatch(accepted=True, task=True)
         with lanelog.locked(self.c, self.a, existing=True) as log:
             lane = log.snapshot()
             lane = log.append('started', {**lanelog._launch_observation(lane),
                               'proof': {'source': 'omp_session_header', 'session_id': lane.session_id}},
                               expected_seq=lane.seq)
+            name, attempt = lane_threads._read_attempt(self.c, lane)
+            state.write(self.c, name, {**attempt, 'thread_id': 'fleet-test', 'recorded': recorded})
         self.terminals = [{'handle': 'pane', 'worktreeId': 'left', 'worktreePath': self.a,
                            'incarnationId': 'exact', 'connected': True, 'agentIdentity': 'omp'}]
         self.screens['pane'] = [' π > ◑ Sol >', '╰─', ' ']
@@ -888,6 +890,59 @@ class LaneSupervisorTests(unittest.TestCase):
             self.assertEqual([m['--type'] for m in messages], ['status', 'question', 'status'])
             self.assertIn('Idle minutes: 0.0\nError: Codex error event', messages[-1]['--body'])
             self.assertNotIn('fixture-secret', messages[-1]['--body'])
+
+    def test_stall_signature_changes_without_observed_progress(self):
+        lane = self.stall_lane()
+        baseline = int(lane.accepted_at) + 1
+        now = baseline + 600
+        messages = []
+
+        def send(_, verb, *argv, before_submit, **_kwargs):
+            before_submit()
+            messages.append(dict(zip(argv[::2], argv[1::2])))
+            return {'message': {'id': f'msg_{len(messages)}'}}
+
+        with patch.object(mailbox, 'request', side_effect=send), \
+                patch.object(stall_notices.time, 'time', side_effect=lambda: now):
+            self.terminals[0]['lastOutputAt'] = baseline * 1000
+            self.assertEqual(self.serve_stalls(), [])
+            self.assertIn('Error: none observed', messages[-1]['--body'])
+
+            # Main would expect the first escalation now; the error starts a new timer instead.
+            now += 1800
+            self.screens['pane'].insert(0, 'Codex error event: private details')
+            self.assertEqual(self.serve_stalls(), [])
+            self.assertEqual(len(messages), 1)
+            self.terminals[0]['lastOutputAt'] = now * 1000
+            self.assertEqual(self.serve_stalls(), [])
+            self.assertIn('Error: Codex error event', messages[-1]['--body'])
+
+            now += 1799
+            self.screens['pane'][0] = 'CODEX ERROR EVENT: different private details'
+            self.terminals[0]['lastOutputAt'] = now * 1000
+            self.assertEqual(self.serve_stalls(), [])
+            self.terminals[0]['connected'] = False
+            now += 1
+            self.assertEqual(self.serve_stalls(), [])
+            self.assertEqual(len(messages), 2)
+            self.terminals[0]['connected'] = True
+            self.assertEqual(self.serve_stalls(), [])
+            self.assertEqual([m['--type'] for m in messages], ['status', 'status', 'question'])
+
+            self.screens['pane'][0] = 'Provider error'
+            self.terminals[0]['lastOutputAt'] = now * 1000
+            self.assertEqual(self.serve_stalls(), [])
+            self.assertEqual(self.serve_stalls(), [])
+            self.assertEqual([m['--type'] for m in messages], ['status', 'status', 'question', 'status'])
+            self.assertIn('Error: Provider error', messages[-1]['--body'])
+
+    def test_stall_notice_requires_recorded_canonical_thread(self):
+        self.stall_lane(recorded=False)
+        self.screens['pane'].insert(0, 'Codex error event')
+        with patch.object(mailbox, 'request') as native:
+            self.assertEqual(self.serve_stalls(), [])
+        native.assert_not_called()
+        self.assertIsNone(state.read(self.c, 'stall-notifications'))
 
     def test_stall_notices_exclude_covered_settled_and_parked_lanes(self):
         lane = self.stall_lane()
