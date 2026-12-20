@@ -26,7 +26,8 @@ Builder health flags remain in status and snapshots; Fleet does not send
 legacy health alerts or queued retries. The log-mode supervisor sends one
 `Stalled:` status to Main per unsettled STARTED launch and stall episode:
 an idle composer for `builder.stall_notify_seconds` (default 600), or an
-on-screen provider error or crash marker without waiting for the idle limit.
+on-screen provider error or crash marker at the current output boundary,
+without waiting for the idle limit.
 Current work, a live PR watch, an OMP background job (including async waits),
 and completed or parked lanes do not qualify. The notice includes the task,
 observed PR, idle age and diagnostic marker, not arbitrary terminal output.
@@ -34,7 +35,9 @@ If still stalled `coordinator.escalate_after_seconds` (default 1800) after the
 Main notice, Fleet sends one question to `coordinator.escalation_run`, if set.
 Progress clears the episode; unavailable evidence neither alerts nor resets it.
 Fleet records send intent before calling Orca; an unconfirmed send is not
-repeated. Inspect native inbox history if the cycle reports a delivery failure.
+repeated. When it has a request ID, Fleet checks the native receipt before
+starting the escalation clock. Inspect native inbox history if a cycle reports
+a delivery failure.
 The supervisor sends mail only: no builder input, retry, model change or restart.
 The legacy lane-free and `settled, no ready report` fallbacks are retired,
 including queued retries. Use native

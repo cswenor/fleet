@@ -17,10 +17,30 @@ _ERROR = re.compile(
 _CRASH = re.compile(r'^\s*(\[(?:Uncaught Exception|Recovery)\])', re.I)
 
 
-def _error_marker(text):
-    for line in reversed(text.splitlines()[-12:]):
-        if match := _CRASH.match(line) or _ERROR.match(line):
-            return match[1]
+def _error_marker(text, rows, ui):
+    lines = text.splitlines()
+    end = len(lines) - (2 if ui == 'idle' else 0)
+    while end and not lines[end - 1].strip():
+        end -= 1
+    if not end:
+        return None
+    start = end - 1
+    if rows is not None and len(rows) >= end:
+        while start and rows[start].get('wrapped') is True:
+            start -= 1
+        if rows[start].get('wrapped') is True:
+            return None  # The diagnostic line starts outside the captured screen.
+    if match := _CRASH.match(lines[start]) or _ERROR.match(lines[start]):
+        return match[1]
+    if ui == 'unknown':
+        # An exited omp process can leave a bounded stack/resume tail and a
+        # shell prompt after the crash. Ordinary newer output invalidates it.
+        for line in reversed(lines[max(0, start - 11):end]):
+            if match := _CRASH.match(line):
+                return match[1]
+            if not (health.shell_ready(line) or re.match(
+                    r'^\s*(?:at\s+\S|Resume this session with\s*$|omp --resume\s+\S|Run omp --resume\b)', line)):
+                break
     return None
 
 
@@ -51,12 +71,20 @@ def _observe(c, slot, lane, covered):
     stamp = terminal.get('lastOutputAt')
     idle = (max(0, now - max(stamp / 1000, lane.accepted_at))
             if type(stamp) in (int, float) and stamp > 0 else None)
-    marker = _error_marker(text)
+    marker = _error_marker(text, screen.get('tailRows'), ui)
     if marker and (terminal.get('agentIdentity') == 'omp' or marker.startswith('[')):
         return True, idle, marker
     if ui == 'idle' and idle is not None:
         return idle >= c['builder'].get('stall_notify_seconds', 600), idle, None
     return None
+
+
+def _confirm(record, receipt):
+    message = receipt.get('message')
+    message_id = message.get('id') if isinstance(message, dict) else None
+    if not isinstance(message_id, str) or not message_id:
+        raise CommandError('Orca message receipt unavailable')
+    record.update(message_id=message_id, at=time.time())
 
 
 def _send(c, row, episodes, episode, key, run, kind, subject, body):
@@ -86,11 +114,7 @@ def _send(c, row, episodes, episode, key, run, kind, subject, body):
         episode.pop(key, None)
         save()
         raise
-    message = receipt.get('message')
-    message_id = message.get('id') if isinstance(message, dict) else None
-    if not isinstance(message_id, str) or not message_id:
-        raise CommandError('Orca message receipt unavailable')
-    record.update(message_id=message_id, at=time.time())
+    _confirm(record, receipt)
     save()
 
 
@@ -139,6 +163,10 @@ def notify(c, snapshot):
                 continue
             episode = previous or {'launch_id': lane.launch_id}
             notice = episode.get('notice')
+            if notice is not None and 'at' not in notice and (request_id := notice.get('request_id')):
+                if receipt := mailbox.recover_send_receipt(c, request_id, timeout=5):
+                    _confirm(notice, receipt)
+                    state.write(c, 'stall-notifications', episodes)
             escalation = coordinator.get('escalation_run')
             label = f"{c['repo']} {Path(slot).name} {lane.ref}"
             minutes = f'{idle / 60:.1f}' if idle is not None else 'unknown'

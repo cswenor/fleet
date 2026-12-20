@@ -46,6 +46,7 @@ class LaneSupervisorTests(unittest.TestCase):
                       for tree, path in (('left', self.a), ('right', self.b))]
         self.terminals = []
         self.screens = {}
+        self.screen_rows = {}
         self.inventory_omitted = []
         self.main = {'state': 'up', 'incarnation_id': 'main-inc'}
         self.strict_main = None
@@ -61,7 +62,8 @@ class LaneSupervisorTests(unittest.TestCase):
     def run_cli(self, *args):
         def native(_, group, verb, *rest, **kwargs):
             if (group, verb) == ('terminal', 'read'):
-                return {'terminal': {'handle': rest[1], 'source': 'screen', 'tail': self.screens[rest[1]]}}
+                return {'terminal': {'handle': rest[1], 'source': 'screen', 'tail': self.screens[rest[1]],
+                                     'tailRows': self.screen_rows.get(rest[1])}}
             if (group, verb) == ('terminal', 'show'):
                 return {'terminal': next(pane for pane in self.terminals if pane['handle'] == rest[1])}
             if (group, verb) == ('worktree', 'list'):
@@ -838,7 +840,9 @@ class LaneSupervisorTests(unittest.TestCase):
 
     def test_stall_notices_on_real_cli_path_with_simulated_lane(self):
         lane = self.stall_lane()
-        now = lane.accepted_at + 600
+        # A fixed whole-second wall clock gives exact milliseconds at the boundary.
+        baseline = int(lane.accepted_at) + 1
+        now = baseline + 600
         messages = []
 
         def send(_, verb, *argv, before_submit, **_kwargs):
@@ -852,7 +856,7 @@ class LaneSupervisorTests(unittest.TestCase):
 
         with patch.object(mailbox, 'request', side_effect=send), \
                 patch.object(stall_notices.time, 'time', side_effect=lambda: now):
-            self.terminals[0]['lastOutputAt'] = (lane.accepted_at + 1) * 1000
+            self.terminals[0]['lastOutputAt'] = (baseline + 1) * 1000
             self.assertEqual(self.serve_stalls(), [])
             self.assertEqual(messages, [])
             now += 1
@@ -905,25 +909,89 @@ class LaneSupervisorTests(unittest.TestCase):
             self.assertEqual(self.serve_stalls(), [])
         send.assert_not_called()
 
-    def test_provider_errors_bypass_idle_threshold_not_active_work(self):
-        for diagnostic in ('✖ Rate limit exceeded: metadata', 'You have hit your usage limit.',
-                           'Request refused: metadata'):
-            with self.subTest(diagnostic=diagnostic):
-                self.assertIsNotNone(stall_notices._error_marker(diagnostic))
-        self.assertIsNone(stall_notices._error_marker('We resolved an earlier rate limit and continued.'))
+    def test_recovered_provider_error_above_new_output_is_not_current(self):
         lane = self.stall_lane()
+        now = int(lane.accepted_at) + 1
         self.screens['pane'].insert(0, 'Codex error event')
-        self.terminals[0]['lastOutputAt'] = lane.accepted_at * 1000
-        with patch.object(mailbox, 'request') as send:
+        self.terminals[0]['lastOutputAt'] = now * 1000
+
+        def send(*_, before_submit, **_kwargs):
+            before_submit()
+            return {'message': {'id': 'msg_ok'}}
+
+        with patch.object(mailbox, 'request', side_effect=send) as native, \
+                patch.object(stall_notices.time, 'time', side_effect=lambda: now):
             for footer in (' ⠙ 1s > ◑ Sol >', ' π > ◑ Sol > ⚙ 1'):
                 self.screens['pane'][1] = footer
                 self.assertEqual(self.serve_stalls(), [])
-        send.assert_not_called()
+            native.assert_not_called()
+            self.screens['pane'][1] = ' π > ◑ Sol >'
+            self.assertEqual(self.serve_stalls(), [])
+            native.assert_called_once()
+            # Progress arrives while the old error remains in the last screen rows.
+            now += 1800
+            self.screens['pane'].insert(1, 'Recovered; the patch is ready.')
+            self.terminals[0]['lastOutputAt'] = now * 1000
+            self.assertEqual(self.serve_stalls(), [])
+            native.assert_called_once()
+            self.assertEqual(state.read(self.c, 'stall-notifications'), {})
+
+    def test_stall_notice_reconciles_pending_receipt_without_resending(self):
+        lane = self.stall_lane()
+        self.screens['pane'].insert(0, 'Codex error event')
+        now = int(lane.accepted_at) + 1
+        completed = False
+        types = []
+
+        def request(_, verb, *argv, before_submit=None, **_kwargs):
+            if verb == 'request-show':
+                self.assertEqual(argv, ('--request', 'native-id'))
+                return {'requestId': 'native-id', 'method': 'orchestration.send',
+                        'state': 'completed' if completed else 'pending',
+                        'receipt': {'message': {'id': 'msg_status'}}}
+            before_submit()
+            kind = dict(zip(argv[::2], argv[1::2]))['--type']
+            types.append(kind)
+            if kind == 'status':
+                raise CommandError('lost reply', ambiguous_request_id='native-id')
+            return {'message': {'id': 'msg_question'}}
+
+        with patch.object(mailbox, 'request', side_effect=request), \
+                patch.object(stall_notices.time, 'time', side_effect=lambda: now):
+            self.assertEqual(self.serve_stalls(), ['TASK-1 stall observation or notice unavailable'])
+            self.assertEqual(self.serve_stalls(), [])
+            completed = True
+            now += 30
+            self.assertEqual(self.serve_stalls(), [])
+            now += 1799
+            self.assertEqual(self.serve_stalls(), [])
+            self.assertEqual(types, ['status'])
+            now += 1
+            self.assertEqual(self.serve_stalls(), [])
+            self.assertEqual(types, ['status', 'question'])
+
+    def test_wrapped_provider_diagnostic_is_current_at_end_of_transcript(self):
+        lane = self.stall_lane()
+        now = int(lane.accepted_at) + 1
+        self.terminals[0]['lastOutputAt'] = now * 1000
+        self.screens['pane'][:0] = ['✖ Rate limit exceeded: detail', 'wrapped detail']
+        self.screen_rows['pane'] = [{'wrapped': flag} for flag in (False, True, False, False, False)]
+
+        def send(*_, before_submit, **_kwargs):
+            before_submit()
+            return {'message': {'id': 'msg_ok'}}
+
+        with patch.object(mailbox, 'request', side_effect=send) as native, \
+                patch.object(stall_notices.time, 'time', return_value=now):
+            self.assertEqual(self.serve_stalls(), [])
+            native.assert_called_once()
+            self.assertIn('Error: Rate limit exceeded', native.call_args.args[-1])
+            self.assertNotIn('wrapped detail', native.call_args.args[-1])
 
     def test_stall_notice_lost_response_does_not_resend(self):
         self.stall_lane()
-        self.screens['pane'].insert(0, '[Uncaught Exception] Error: private payload')
-        self.screens['pane'].pop(1)
+        self.screens['pane'] = ['[Uncaught Exception] Error: private payload',
+                                '  at readNative', 'bash-5.3$']
         self.terminals[0]['agentIdentity'] = None
 
         def lost(*_, before_submit, **_kwargs):
