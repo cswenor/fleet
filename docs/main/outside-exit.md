@@ -82,7 +82,7 @@ def record_outside_exit(c, slot, launch, phase, seq, approval, *, pr=None):
                 and lane.request['pty_process'] == 'exec-omp' and lane.terminal != actor,
                 'Launch, authority or phase changed')
         if phase == 'STARTED':
-            retirement._require_publication_quiescent(c, lane)
+            retirement._require_publication_quiescent(c, lane, verified_pr=False)
             proof = {**vacancy(c, slot, lane), 'owner_approval': approval, 'actor': actor}
             started = lane
             settled = log.append('settled_outcome', {
@@ -100,7 +100,7 @@ def record_outside_exit(c, slot, launch, phase, seq, approval, *, pr=None):
             # and completion selectors must use the preceding sequence.
             started = replace(lane, phase='STARTED', seq=seq - 1)
             settled = lane
-        retirement._require_publication_quiescent(c, settled)
+        retirement._require_publication_quiescent(c, settled, verified_pr=False)
         proof = {**vacancy(c, slot, settled), 'owner_approval': approval, 'actor': actor}
         require(completion(c, started, pr) == settled.evidence['completion'], 'Completion proof changed')
         return log.append('release', {'launch_id': launch, 'shell': {
