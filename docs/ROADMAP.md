@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-660:** [Log-mode PR completion and retirement](main/installation.md#repo-moved-or-renamed)
+accept launches recorded before a GitHub repository rename only when both names
+still resolve to the recorded repository ID. All other PR proof checks remain
+in force. Main owns rollout and live Playset retirement verification.
+
 **TASK-656 (owner via Hestia `msg_f080d4de173a`):** Main must not request a
 [review override](../.omp/skills/fleet/SKILL.md#review-overrides) while an
 exact-head `codex-review` or `app-approval` check is pending, or before an
