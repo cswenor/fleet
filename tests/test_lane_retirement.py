@@ -1,4 +1,5 @@
 from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
+from dataclasses import replace
 from datetime import datetime, timezone
 from io import StringIO
 import json
@@ -368,6 +369,142 @@ class LaneRetirementTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'direct local backup'):
             self.retire_error()
         self.assertEqual((self.fold().phase, self.actions), ('STARTED', []))
+
+    def unpublished_checkout(self):
+        git, _, head, _ = self.error_checkout()
+        git('config', 'user.name', 'Fixture')
+        git('config', 'user.email', 'fixture@example.invalid')
+        main = git('commit-tree', f'{head}^{{tree}}', '-p', head, '-m', 'main advanced')
+        git('update-ref', 'refs/remotes/origin/main', main)
+        self.remote = {'databaseId': 9, 'task': None, 'pullRequests': {'totalCount': 0},
+                       'main': {'prefix': 'refs/heads/', 'name': 'main', 'target': {'oid': main}}}
+        self.github = self.enterContext(patch.object(
+            lane_retirement, 'gh', return_value={'data': {'repository': self.remote}},
+        ))
+        self.pad_item = {'id': 'item', 'workspace_id': 'workspace', 'status': 'open'}
+        self.comments = []
+
+        def pad_read(args, _):
+            self.assertEqual(args[:4], ['pad', '--workspace', 'test', 'item'])
+            self.assertEqual(args[5:], ['TASK-1', '--format', 'json'])
+            return self.pad_item if args[4] == 'show' else self.comments
+
+        def pad_write(_, ref, body):
+            self.assertEqual(ref, 'TASK-1')
+            self.comments.append({'id': 'owner-hold-note', 'item_id': self.pad_item['id'],
+                                  'workspace_id': self.pad_item['workspace_id'], 'body': body})
+
+        self.enterContext(patch.object(lane_retirement, 'json_run', side_effect=pad_read))
+        self.pad_write = self.enterContext(patch.object(lane_retirement.threads, 'pad', side_effect=pad_write))
+        return git, head, main
+
+    def abandon_cli(self, *extra, error=None):
+        out, err = StringIO(), StringIO()
+        argv = ['fleet', 'retire', '--slot', self.slot, '--launch', 'launch', '--abandon-unpublished',
+                '--evidence', 'Owner hold approval 123', *extra]
+        with (patch('fleet.config.load', return_value=self.c), patch.object(sys, 'argv', argv),
+              redirect_stdout(out), redirect_stderr(err)):
+            result = cli.main()
+        if error is not None:
+            self.assertEqual(result, 2, out.getvalue())
+            self.assertIn(error, err.getvalue())
+            return None
+        self.assertEqual(result, 0, err.getvalue())
+        return json.loads(out.getvalue())
+
+    def test_abandon_cli_releases_legacy_launch_and_preserves_task_and_files(self):
+        git, head, main = self.unpublished_checkout()
+        private = Path(self.slot) / 'untracked.txt'
+        private.write_text('user work')
+        refs = git('show-ref')
+
+        result = self.abandon_cli()
+
+        self.assertEqual((result['phase'], result['outcome']), ('FREE', 'ABANDONED-UNPUBLISHED'))
+        lane = self.fold()
+        receipt = lane.evidence['abandoned_unpublished']
+        self.assertEqual((receipt['head'], receipt['verified_main'], receipt['pad_comment']),
+                         (head, main, 'owner-hold-note'))
+        self.assertIn('Owner hold approval 123', self.comments[0]['body'])
+        self.assertEqual(self.pad_item['status'], 'open')
+        self.assertEqual(git('show-ref'), refs)
+        self.assertEqual(private.read_text(), 'user work')
+        self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
+        self.assertFalse(self.idle.call_args.kwargs.get('error_ended', False))
+        self.assertIsNone(lane.released_completion)
+        self.c['builder']['max'] = 1
+        self.assertEqual(launcher._lane_admission(self.c, 'TASK-1', self.slot)[self.slot].phase, 'FREE')
+        self.abandon_cli(error='exact current imported launch ID')
+        self.assertEqual(len(self.actions), 1)
+        self.pad_write.assert_called_once()
+
+    def test_abandon_refuses_unproven_checkout_publication_or_authority(self):
+        git, head, _ = self.unpublished_checkout()
+        journal = self.journal.read_bytes()
+        for change, error in (
+                ({'databaseId': 999}, 'repository ID'), ({'task': {'name': 'task'}}, 'task branch to be absent'),
+                ({'pullRequests': {'totalCount': 1}}, 'absence of open, closed or merged PRs'),
+                ({'pullRequests': {}}, 'absence of open, closed or merged PRs'),
+                ({'main': None}, 'exact live GitHub main')):
+            with self.subTest(change=change), patch.dict(self.remote, change):
+                self.abandon_cli(error=error)
+        with patch.dict(self.pad_item, id='replaced'):
+            self.abandon_cli(error='Pad workspace and item recorded at launch')
+        with patch.dict(self.run_bindings, main={'run': None}):
+            self.abandon_cli(error='caller_not_bound_to_configured_run')
+        with patch.dict(self.github.return_value, errors=[{'message': 'partial observation'}]):
+            self.abandon_cli(error='repository ID')
+
+        tracked = Path(self.slot) / 'tracked.txt'
+        tracked.write_text('uncommitted work')
+        blob = git('hash-object', '-w', str(tracked))
+        git('update-index', '--add', '--cacheinfo', f'100644,{blob},tracked.txt')
+        self.abandon_cli(error='clean tracked worktree')
+        git('update-index', '--force-remove', 'tracked.txt')
+        local = git('commit-tree', f'{head}^{{tree}}', '-p', head, '-m', 'unique unpublished commit')
+        git('update-ref', 'HEAD', local)
+        self.abandon_cli(error='HEAD reachable from live GitHub main')
+        self.assertEqual(git('rev-parse', 'HEAD'), local)
+        self.assertEqual(tracked.read_text(), 'uncommitted work')
+        self.assertEqual(self.journal.read_bytes(), journal)
+        self.assertEqual(self.actions, [])
+        self.pad_write.assert_not_called()
+
+    def test_abandon_with_recorded_base_requires_equality_even_on_main(self):
+        git, head, main = self.unpublished_checkout()
+        lane = self.fold()
+        recorded = replace(lane, request={**lane.request, 'base_head': head})
+        self.assertEqual(lane_retirement._unpublished_checkout(self.c, recorded, self.slot)['base_head'], head)
+        git('update-ref', 'HEAD', main)
+        with self.assertRaisesRegex(ValueError, 'equal the recorded launch base'):
+            lane_retirement._unpublished_checkout(self.c, recorded, self.slot)
+        self.assertEqual(git('rev-parse', 'HEAD'), main)
+
+    def test_abandon_recovers_lost_pad_and_exit_replies_without_replaying(self):
+        self.unpublished_checkout()
+        write = self.pad_write.side_effect
+
+        def lost_reply(*args):
+            write(*args)
+            raise CommandError('lost Pad response')
+
+        with patch.object(self.pad_write, 'side_effect', lost_reply):
+            self.abandon_cli(error='Pad write unconfirmed')
+        self.assertEqual(self.fold().phase, 'STARTED')
+        self.assertEqual(self.actions, [])
+        self.idle.side_effect = ValueError('idle composer not proven')
+        self.abandon_cli(error='idle composer not proven')
+        self.assertEqual(self.fold().phase, 'STARTED')
+        self.assertEqual(self.actions, [])
+        self.idle.side_effect = None
+        self.sent = CommandError('lost exit reply')
+        self.abandon_cli(error='exit delivery unknown')
+        self.abandon_cli(error='RETIRING')
+        self.assertEqual(self.reconcile(6)['outcome'], 'ABANDONED-UNPUBLISHED')
+        self.assertEqual(self.reconcile(7)['outcome'], 'ABANDONED-UNPUBLISHED')
+        self.assertEqual(self.fold().phase, 'FREE')
+        self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
+        self.pad_write.assert_called_once()
 
     @staticmethod
     def publication(*, head='a' * 40, armed=None, queued=None, repo_id=9):

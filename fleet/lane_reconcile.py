@@ -92,6 +92,6 @@ def reconcile(c, slot, launch_id, seq):
             else:
                 raise ValueError(f'no witness-based reconciliation is available in {lane.phase}')
         result = {'launch_id': launch_id, 'phase': updated.phase, 'seq': updated.seq, 'event': updated.last_event}
-        if (updated.evidence or {}).get('outcome') == 'ERROR-ENDED':
-            result['outcome'] = 'ERROR-ENDED'
+        if outcome := (updated.evidence or {}).get('outcome'):
+            result['outcome'] = outcome
         return result
