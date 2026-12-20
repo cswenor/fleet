@@ -15,21 +15,59 @@ _ERROR = re.compile(
     r'You(?:\'ve| have) hit your usage limit|Usage limit (?:reached|exceeded)|Quota exceeded|'
     r'Spend a saved Claude reset|Provider refused|Request refused)\b', re.I)
 _CRASH = re.compile(r'^\s*(\[(?:Uncaught Exception|Recovery)\])', re.I)
+# OMP's Codex formatter appends (code=..., status=...) to the diagnostic.
+# Match that metadata, not mentions of a policy code in provider prose.
+_CODEX_POLICY = re.compile(
+    r'^\s*(?:(?:[✗✘✖×!\uf00d]|\[-\])\s*)?Codex (?:error event|response failed)(?::.*)?'
+    r'\s+\(code=(?:cyber_policy|content_policy_violation)(?:, status=[\w-]+)?\)\s*$', re.I)
+_POLICY_REFUSAL = 'Provider content-policy refusal'
+_BANNER_RULE = re.compile(r'(─{4,}|-{4,})')
+_BANNER_DISMISSAL = 'Dismissed when you send your next message.'
+
+
+def _policy_banner(lines, end):
+    # OMP pins its error immediately above the idle composer, between matching
+    # rules, with up to four message rows followed by the dismissal note.
+    closing = lines[end - 1].rstrip()
+    if not _BANNER_RULE.fullmatch(closing):
+        return False
+    dismissal = ''
+    footer = end - 1
+    while footer > 0 and len(dismissal) < len(_BANNER_DISMISSAL):
+        footer -= 1
+        dismissal = (lines[footer].strip() + ' ' + dismissal).rstrip()
+        if dismissal == _BANNER_DISMISSAL:
+            break
+        if not _BANNER_DISMISSAL.endswith(' ' + dismissal):
+            return False
+    if dismissal != _BANNER_DISMISSAL:
+        return False
+    for opening in range(footer - 2, max(-1, footer - 6), -1):
+        if lines[opening].rstrip() == closing:
+            return bool(_CODEX_POLICY.fullmatch(' '.join(row.strip() for row in lines[opening + 1:footer])))
+    return False
 
 
 def _error_marker(text, rows, ui):
     lines = text.splitlines()
     end = len(lines) - (2 if ui == 'idle' else 0)
-    while end and not lines[end - 1].strip():
+    while end > 0 and not lines[end - 1].strip():
         end -= 1
-    if not end:
+    if end <= 0:
         return None
+    if ui == 'idle' and _policy_banner(lines, end):
+        return _POLICY_REFUSAL
     start = end - 1
     if rows is not None and len(rows) >= end:
         while start and rows[start].get('wrapped') is True:
             start -= 1
         if rows[start].get('wrapped') is True:
             return None  # The diagnostic line starts outside the captured screen.
+    diagnostic = lines[start] if start == end - 1 else ''.join(
+        lines[i] + (' ' if i < end - 1 and rows[i].get('trailingSpaces', 0) else '')
+        for i in range(start, end))
+    if _CODEX_POLICY.match(diagnostic):
+        return _POLICY_REFUSAL
     if match := _CRASH.match(lines[start]) or _ERROR.match(lines[start]):
         return match[1]
     if ui == 'unknown':
@@ -192,6 +230,8 @@ def notify(c, snapshot):
             body = (f"[fleet {c['repo']}] Builder stall (launch {lane.launch_id})\nLane: {slot}\n"
                     f'Task: {lane.ref}\nPR: {", ".join(f"#{pr}" for pr in prs) or "none observed"}\n'
                     f'Idle minutes: {minutes}\nError: {marker or "none observed"}')
+            if marker == _POLICY_REFUSAL:
+                body += '\nMain triage only. Do not retry or resume the refused work.'
             if notice is None:
                 _send(c, row, episodes, episode, 'notice', coordinator['run'], 'status',
                       'Stalled: ' + label, body)

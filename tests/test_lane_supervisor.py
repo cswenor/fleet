@@ -894,8 +894,63 @@ class LaneSupervisorTests(unittest.TestCase):
             self.terminals[0]['lastOutputAt'] = now * 1000
             self.assertEqual(self.serve_stalls(), [])
             self.assertEqual([m['--type'] for m in messages], ['status', 'question', 'status'])
-            self.assertIn('Idle minutes: 0.0\nError: Codex error event', messages[-1]['--body'])
+            self.assertTrue(messages[-1]['--body'].endswith('Idle minutes: 0.0\nError: Codex error event'))
             self.assertNotIn('fixture-secret', messages[-1]['--body'])
+
+    def test_current_codex_policy_refusal_is_redacted_and_requests_triage_only(self):
+        lane = self.stall_lane()
+        now = int(lane.accepted_at) + 1
+        messages = []
+
+        def send(_, verb, *argv, before_submit, **_kwargs):
+            self.assertEqual(verb, 'send')
+            before_submit()
+            messages.append(dict(zip(argv[::2], argv[1::2])))
+            return {'message': {'id': f'msg_{len(messages)}'}}
+
+        def observe(*diagnostic, wrapped=(), spaces_after=()):
+            self.screens['pane'] = [*diagnostic, ' π > ◑ Sol >', '╰─']
+            self.screen_rows['pane'] = [{'wrapped': i in wrapped, 'trailingSpaces': int(i in spaces_after)}
+                                        for i in range(len(self.screens['pane']))]
+            self.terminals[0]['lastOutputAt'] = now * 1000
+            self.assertEqual(self.serve_stalls(), [])
+
+        with patch.object(mailbox, 'request', side_effect=send), \
+                patch.object(stall_notices.time, 'time', side_effect=lambda: now):
+            observe('Codex error event: private text mentions cyber_policy (code=server_error)')
+            self.assertTrue(messages[-1]['--body'].endswith('Error: Codex error event'))
+
+            now += 1
+            # Stock OMP banner is application-wrapped, not an xterm soft-wrap.
+            rule = '─' * 52
+            banner = (rule, ' ✘ Codex error event: private refusal',
+                      '   (code=cyber_policy)', ' Dismissed when you send your next message.', rule)
+            observe(*banner)
+            self.assertEqual(len(messages), 2)
+            notice = messages[-1]
+            self.assertEqual(notice['--to'], 'run:run-scratch')
+            self.assertTrue(notice['--body'].endswith(
+                'Error: Provider content-policy refusal\n'
+                'Main triage only. Do not retry or resume the refused work.'))
+
+            now += 1800
+            # xterm trims the space before the suffix and can also split within a code.
+            observe('✗ Codex response failed: private refusal', '(code=content_pol',
+                    'icy_violation, status=failed)', wrapped=(1, 2), spaces_after=(0,))
+            self.assertEqual([m['--type'] for m in messages], ['status', 'status', 'question'])
+            self.assertEqual(messages[-1]['--to'], 'run:run_escalation')
+            self.assertIn('Error: Provider content-policy refusal\n'
+                          'Main triage only. Do not retry or resume the refused work.', messages[-1]['--body'])
+            for message in messages:
+                self.assertNotRegex(message['--body'], 'private|cyber_policy|content_policy_violation|code=')
+
+            now += 1
+            observe(*banner, 'New ordinary output')
+            now += 1
+            observe(*banner[1:])  # No opening rule: the current banner is not proven.
+            now += 1
+            observe('Codex error event: private refusal (code=cyber_policy)', wrapped=(0,))
+            self.assertEqual(len(messages), 3)
 
     def test_stall_signature_changes_without_observed_progress(self):
         lane = self.stall_lane()

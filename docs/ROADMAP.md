@@ -153,7 +153,9 @@ in force. Main owns rollout and live Playset retirement verification.
 **TASK-664 (stall notices):** A new diagnostic at a newer output boundary
 starts a [new stall episode](main/supervisor-health.md#health-signals-and-wake-delivery)
 with a fresh Main notice and escalation timer. Notices require the recorded
-canonical task thread; the escalation Run cannot be Main's Run.
+canonical task thread; the escalation Run cannot be Main's Run. Explicit
+Codex content-policy refusals get a fixed label and Main triage guidance,
+with no provider payload, retry, or resume.
 
 **TASK-662:** Log-mode supervisors send [stall notices](main/supervisor-health.md#health-signals-and-wake-delivery)
 to Main and, for persistent stalls, to the configured escalation Run. No
