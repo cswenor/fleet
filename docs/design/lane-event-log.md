@@ -398,6 +398,37 @@ during `retire` are out of contract: the GitHub reads do not lock publication.
 The intent carries completion through reconcile, release, and any canceled reservation. It no longer
 constrains the slot after an accepted successor dispatch.
 
+#### Abandon an unpublished launch under an owner hold
+
+From the configured Run-bound Main terminal, cite the recorded owner hold:
+
+```sh
+fleet --config CONFIG retire --slot SLOT --launch ID --abandon-unpublished \
+  --evidence 'Owner hold (approval reference); leave the Pad task open'
+```
+
+Fleet checks the exact launch, Pad item and GitHub repository IDs, a clean
+tracked checkout on the launch branch, and no matching GitHub branch or PR
+(including closed and merged PRs) in the repository. HEAD must match the
+recorded launch base. For older receipts with no base, HEAD must be reachable
+from live GitHub `main`; fetch `origin main` if the commit is missing locally.
+Do not push or change the task branch to satisfy the command. Do not publish
+from it or edit the lane while retiring it.
+
+Fleet records Main's evidence on Pad without changing task status. The comment
+authorizes abandonment; `ABANDONED-UNPUBLISHED` in the lane log proves exit, and
+`FREE` proves release. Exact idle, empty composer, session, process and clean-exit
+guards still apply. If the Pad write is unconfirmed, reconcile the journaled
+comment before retrying. If exit is unconfirmed, use exact-launch `reconcile`;
+never resend `/exit`.
+
+No branch or untracked file is removed. Abandonment is neither PARK nor task
+completion. After the hold lifts, Main can use ordinary `launch REF --slot SLOT`
+to start the same ref from current `main` on a fresh branch in the released slot,
+without resetting the old branch.
+
+#### Attested retirement
+
 For a merged PR from a replacement branch that ordinary `--pr` cannot
 attribute, the configured Main terminal must be bound to the configured Run.
 Main verifies that the exact settled launch did the work in the specified PR,

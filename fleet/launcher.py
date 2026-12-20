@@ -572,7 +572,7 @@ def _check_prepared_ordinary_checkout(slot, branch, *, keep_uncommitted):
 
 def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False,
                     next_piece_branch=None, next_piece_candidates=(), resume_branch=None,
-                    merged_piece=None):
+                    merged_piece=None, abandoned=None):
     """Return branch, inventory (selected proof on dry run), next-piece repo ID, and verified base."""
     env = _ordinary_git_env()
 
@@ -662,7 +662,8 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     if resume_branch is not None and current != resume_branch:
         raise ValueError(f'launch withheld: PARK resume requires checked-out branch {resume_branch}; '
                          f'found {current}. Switch the lane back to {resume_branch} and retry')
-    if resume_branch is not None or same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower()):
+    if abandoned is None and (
+            resume_branch is not None or same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower())):
         _check_branch_git_context(slot, env, switching=False)
         if same_ref:
             from .parking import completion
@@ -704,7 +705,8 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         if not published or published[0].get('headRefOid') != head:
             raise ValueError('launch withheld: current branch has unpushed work')
     slug = re.sub(r'[^a-z0-9]+', '-', item['title'].lower()).strip('-')[:80].rstrip('-')
-    base = ref.lower() + ('-' + slug if slug else '')
+    base = (f'{ref.lower()}-after-{abandoned["launch_id"]}' if abandoned
+            else ref.lower() + ('-' + slug if slug else ''))
     namespaces = ('refs/heads/',) if logged else ('refs/heads/', 'refs/remotes/origin/')
     refs = set(git('for-each-ref', '--format=%(refname)', *namespaces).splitlines())
     branch = base
@@ -747,7 +749,13 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         # An overlapping launch in a linked lane can advance origin's tracking
         # refs. Inspect and check out the same commit, not a series of ref reads.
         commit = git('rev-parse', '--verify', destination + '^{commit}', require_silent_stderr=True).strip()
-        if local_exists and logged:
+        if abandoned is not None and local_exists and commit != origin_main:
+            # Admission can fail after checkout. Preserve the prepared branch
+            # if main advanced before the next attempt.
+            suffix += 1
+            branch = f'{base}-{suffix}'
+            continue
+        if logged and (local_exists or abandoned is not None):
             _require_unused_task_tip(branch, commit, origin_main)
         target_tree = git('ls-tree', '-r', '-t', '-z', '--full-tree', commit, text=False)
         _check_occupied_gitlinks(disk, target_tree)
@@ -1237,9 +1245,12 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False,
             run(c['hooks']['before_launch'], w['path'])
         preparation.update(slot=w['path'], worktree=w, stage='prepared')
         preparation.update(stage='preparation-attempted', action='task-branch')
+        abandoned = (folds[w['path']].evidence or {}).get('abandoned_unpublished') if logged else None
+        if abandoned and (abandoned['ref'] != ref or abandoned['repo_id'] != repo_id):
+            abandoned = None
         branch, (untracked_files, untracked_count), piece_repo_id, base_head = _prepare_branch(
             c, ref, item, w['path'], keep_uncommitted=_keep_uncommitted,
-            resume_branch=park['branch'] if park is not None else None, merged_piece=merged)
+            resume_branch=park['branch'] if park is not None else None, merged_piece=merged, abandoned=abandoned)
         if park is not None and park.get('repo_id') == repo_id:
             base_head = park['base_head']  # A resumed task tip can contain prior WIP.
         tracked_files = _tracked(w['path']) if _keep_uncommitted else []
