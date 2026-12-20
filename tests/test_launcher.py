@@ -134,7 +134,7 @@ class RestartTests(unittest.TestCase):
                 raise preparation
             inventory = launcher._untracked(slot)
             branch = preparation(c, ref, item, slot) if preparation else 'task-123-test'
-            return branch, inventory, None
+            return branch, inventory, None, None
 
         with (patch.object(launcher, '_prepare_branch', side_effect=prepare),
               patch.object(launcher, '_check_prepared_ordinary_checkout'),
@@ -750,7 +750,7 @@ class RestartTests(unittest.TestCase):
                 lane_threads._open(self.c, lane, self.slot, attempt, save)
 
         with (patch.object(self, '_native_logged_start', side_effect=native),
-              patch.object(launcher, '_prepare_branch', return_value=('task-123-test', ([], 0), None)),
+              patch.object(launcher, '_prepare_branch', return_value=('task-123-test', ([], 0), None, None)),
               patch.object(launcher, '_check_prepared_ordinary_checkout'),
               patch.object(lane_threads, 'run', return_value='task-123-test'),
               patch.object(lane_threads.threads, 'pad', side_effect=pad_write),
@@ -1011,6 +1011,7 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(code, 0, error)
         self.assertEqual(json.loads(output)['branch'], branch + '-3')
         self.assertEqual(git('rev-parse', 'HEAD'), git('rev-parse', 'main'))
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).request['base_head'], main)
 
     def test_log_launch_reuses_only_an_unpublished_main_tip(self):
         git, journal, remote = self._log_branch_origin()
@@ -2318,7 +2319,7 @@ class RestartTests(unittest.TestCase):
         initial['inventory']['worktrees'] = []
         fresh = deepcopy(initial)
         fresh['quota'] = {'may_start': False, 'reason': 'quota unknown'}
-        with patch.object(launcher, '_prepare_branch', return_value=('task-123-test', ([], 0), None)), patch.object(launcher.snapshot, 'collect', side_effect=[initial, fresh]), patch.object(launcher, 'orca', return_value={'worktree': {'id': 'new-tree', 'path': missing}}) as orca, patch.object(dispatcher, 'check_launch', return_value=self.pad_item(self.c, 'item', 'show', 'TASK-123')), patch.object(launcher, 'run'), patch.object(service_env, 'run', side_effect=self.reset_probe):
+        with patch.object(launcher, '_prepare_branch', return_value=('task-123-test', ([], 0), None, None)), patch.object(launcher.snapshot, 'collect', side_effect=[initial, fresh]), patch.object(launcher, 'orca', return_value={'worktree': {'id': 'new-tree', 'path': missing}}) as orca, patch.object(dispatcher, 'check_launch', return_value=self.pad_item(self.c, 'item', 'show', 'TASK-123')), patch.object(launcher, 'run'), patch.object(service_env, 'run', side_effect=self.reset_probe):
             with self.assertRaisesRegex(ValueError, 'no builder input sent.*retry fleet launch'):
                 launcher.launch(self.c, 'TASK-123', missing)
         receipt = state.read(self.c, 'launch-preparations')[missing]
@@ -2439,7 +2440,7 @@ class BranchPreparationTests(unittest.TestCase):
                               capture_output=True, text=True).stdout
 
     def prepare(self, **kwargs):
-        branch, _, _ = launcher._prepare_branch(self.c, 'TASK-123', self.pad_item, str(self.slot), **kwargs)
+        branch, _, _, _ = launcher._prepare_branch(self.c, 'TASK-123', self.pad_item, str(self.slot), **kwargs)
         return branch
 
     def commit(self):
@@ -2466,7 +2467,7 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('switch', 'main')
         user = self.slot / 'user-file'
         user.write_text('user content')
-        branch, (names, count), _ = launcher._prepare_branch(
+        branch, (names, count), _, _ = launcher._prepare_branch(
             self.c, 'TASK-123', {'title': 'Fix branch!'}, str(self.slot))
         self.assertEqual(branch, 'task-123-fix-branch')
         self.assertEqual((names, count), ([user.name], 1))
@@ -2932,7 +2933,7 @@ class BranchPreparationTests(unittest.TestCase):
                 self.c['lane_log'] = mode
                 self.git('switch', 'lane')
                 item = {'title': 'Fix branch!'}
-                branch, _, _ = launcher._prepare_branch(self.c, ref, item, str(self.slot), dry_run=True)
+                branch, _, _, _ = launcher._prepare_branch(self.c, ref, item, str(self.slot), dry_run=True)
                 self.assertEqual(self.git('symbolic-ref', 'HEAD').strip(), 'refs/heads/lane')
                 self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
                 self.assertEqual(self.git('status', '--porcelain'), '')
@@ -3165,7 +3166,7 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('config', '--worktree', 'core.worktree', str(self.slot))
         (self.slot / 'saved-notes').write_text('local only')
 
-        prepared, (paths, _count), _ = launcher._prepare_branch(self.c, 'TASK-123', self.pad_item, str(self.slot))
+        prepared, (paths, _count), _, _ = launcher._prepare_branch(self.c, 'TASK-123', self.pad_item, str(self.slot))
         self.assertEqual(prepared, branch)
         self.assertIn('saved-notes', paths)
 
