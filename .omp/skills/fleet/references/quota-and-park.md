@@ -15,15 +15,21 @@ launch.
 For ordinary PARK, commit and push WIP on the journaled launch branch. If you
 moved branches, preserve the pushed WIP and put it on the branch Fleet checks.
 If that would overwrite or lose work, ask Main through the task thread first.
-Name the resume branch and full pushed SHA in the Pad note; the note does not
-select the checkout. The first line must be
+If there is no remote task branch and HEAD still matches the recorded launch
+base, PARK does not require creating a branch on GitHub. Launches without that
+base in their journal still require a matching pushed head. Name the resume
+branch and full HEAD SHA in the Pad note; the note does not select the checkout.
+The first line must be
 `TASK-123 resume: Next-Action: rerun the focused checks`, using the current ref
 and a concrete action. Post it at least 60 seconds after accepted dispatch.
 Run `fleet --config CONFIG thread parked REF --resume-note COMMENT_ID` with
 that exact comment ID. Do not edit the note, change the checkout or let another
 writer push the branch during proof. Fleet verifies clean tracked files and
 HEAD against the exact launch branch on GitHub.com, not a local remote.
-Ordinary PARK refuses the reserved `GitHub WIP` marker.
+Only an explicit absent ref from the recorded GitHub repository counts as
+absence; lookup failures do not. The PARK receipt records the absent ref,
+repository ID and matching launch base. Any unique local commit still requires
+pushing it. Ordinary PARK refuses the reserved `GitHub WIP` marker.
 
 A Main-briefed manual [cross-repo Review Bot task](https://github.com/cswenor/fleet/blob/main/docs/main/cross-repo-bot.md)
 instead uses `thread parked REF --resume-note COMMENT_ID --repo-checkout PATH`

@@ -376,6 +376,9 @@ def _apply(current, event):
             released_completion = {**released_completion, **{
                 key: current.request.get(key) for key in ('branch', 'pad_workspace_id', 'pad_item_id')
             }}
+            if 'base_head' in current.request:
+                released_completion.update(base_head=current.request['base_head'],
+                                           repo_id=current.request['repo_id'])
         if (released_completion and released_completion.get('kind') == 'merge'
                 and 'attestation' not in released_completion
                 and current.evidence['proof'].get('source') == 'orca_terminal_wait'

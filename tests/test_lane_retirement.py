@@ -783,7 +783,6 @@ class LaneRetirementTests(unittest.TestCase):
 
     def test_cli_same_ref_park_resume_only_on_retired_fleet_branch(self):
         self.enterContext(patch.object(launcher, 'require_descriptor_exec'))
-        self.record_park()
 
         def git(*args):
             return run(['git', *args], self.slot).strip()
@@ -792,8 +791,15 @@ class LaneRetirementTests(unittest.TestCase):
         rules = Path(self.slot) / 'rules.md'
         rules.write_text('Project rules\n')
         git('add', rules.name)
-        git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Parked work')
+        commit = ('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm')
+        git(*commit, 'Launch base')
+        base = git('rev-parse', 'HEAD')
+        git(*commit, 'Parked work', '--allow-empty')
         parked_head = git('rev-parse', 'HEAD')
+        bindings = {**self.fold().request, 'base_head': base}
+        self.journal.unlink()
+        self.start(bindings)
+        self.record_park()
         self.c['builder'].update(max=2, rules_file=rules.name, footer='', model='test/model',
                                  resolved_model='test/model', thinking='medium')
         self.c.update(hooks={}, orca='/orca',
@@ -863,7 +869,9 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual((receipt['phase'], receipt['branch']), ('STARTED', 'task'))
         self.assertNotEqual(receipt['session_id'], 'uuid')
         self.assertEqual((git('branch', '--show-current'), git('rev-parse', 'HEAD')), ('task', parked_head))
-        self.assertIsNone(self.fold().released_completion)
+        resumed = self.fold()
+        self.assertEqual(resumed.request['base_head'], base)
+        self.assertIsNone(resumed.released_completion)
 
     def test_cli_continues_exact_retired_merge_with_same_ref_ready_on_a_new_branch(self):
         def git(*args):
@@ -1093,6 +1101,7 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual((receipt['phase'], receipt['branch']), ('STARTED', 'task-1-piece-launch'))
         self.assertNotEqual(receipt['session_id'], 'uuid')
         self.assertEqual(git('rev-parse', 'HEAD'), main)
+        self.assertEqual(self.fold().request['base_head'], main)
         self.assertEqual(git('rev-parse', 'task-1-first'), published)
         self.assertIsNone(self.fold().released_completion)
 
@@ -1261,7 +1270,7 @@ class LaneRetirementTests(unittest.TestCase):
               patch('fleet.lane_completion.gh', side_effect=[pull, commit]),
               patch('fleet.lane_threads.json_run', return_value=[note]),
               patch('fleet.lane_threads.run', side_effect=git),
-              patch('fleet.lane_threads._require_pushed')):
+              patch('fleet.lane_threads._park_remote_branch', return_value=None)):
             self.assertEqual(lane_completion.select_merge(self.c, lane, pr=11)['head_sha'], head)
             evidence, _, _ = lane_threads._park_evidence(self.c, lane, self.slot, 'note')
             self.assertEqual((evidence['branch'], evidence['head']), ('task', head))

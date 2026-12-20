@@ -134,6 +134,12 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-663:** [Log-mode PARK](design/lane-event-log.md#task-thread-delivery)
+can settle an unpublished task branch when GitHub confirms the ref is absent
+and the clean lane is still at its recorded launch base. The receipt records
+that proof; unique local commits must still be pushed. Guarded retirement and
+fresh resume remain required.
+
 **TASK-660:** [Log-mode PR completion and retirement](main/installation.md#repo-moved-or-renamed)
 accept launches recorded before a GitHub repository rename only when both names
 still resolve to the recorded repository ID. All other PR proof checks remain

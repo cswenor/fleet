@@ -112,7 +112,7 @@ environments.
 | `DISPATCHED` | `started` | `STARTED` | `proof` of exact startup, not continuing liveness |
 | `DISPATCHED` | `startup_unconfirmed` | `UNCONFIRMED` | `reason`; retains accepted identity |
 | `DISPATCHED`, `UNCONFIRMED` | `reconcile_started` | `STARTED` | `proof` established by reconciliation |
-| `STARTED` | `parked` | `PARKED` | `resume_note` confirmed durable, with pushed WIP |
+| `STARTED` | `parked` | `PARKED` | `resume_note` confirmed durable, with pushed WIP or absent-ref proof at the recorded base |
 | `STARTED`, `PARKED` | `retire_intent` | `RETIRING` | `intent`: guarded exit on the exact active attempt |
 | `DISPATCHED`, `UNCONFIRMED`, `STARTED`, `PARKED`, `RETIRING` | `settled_outcome` | `SETTLED` | `evidence`: `EXITED`; `NEVER-STARTED` only from `DISPATCHED` or `UNCONFIRMED` |
 | `RETIRING` | `reconcile_retirement_aborted` | previous `STARTED` or `PARKED` | `evidence`: `EXIT-NOT-APPLIED` |
@@ -638,10 +638,14 @@ acceptance under the same clock contract. Do not edit or delete the note during
 proof. The builder is the only branch writer through PARK and keeps the checkout
 quiescent. After Pad lookup, one GitHub.com GraphQL query reads the configured
 repository's stable ID and exact task branch head, without following renames.
-The ID must match the launch, and the returned head must match local HEAD.
-Ordinary PARK never consults local Git remotes. It then verifies the local branch,
-head, index and tracked status. Git inspection diagnostics on stderr withhold
-PARK even when Git exits successfully.
+The ID must match the launch. The returned head must match local HEAD, or GitHub
+must explicitly report the ref absent and local HEAD must equal the recorded
+launch base. A missing or failed lookup is not absence. The ordinary task
+thread receipt records the absent ref, repository ID and matching base.
+PARK resume preserves the prior verified base rather than treating previously
+pushed WIP as a new base. Ordinary PARK never consults local Git remotes. It
+then verifies the local branch, head, index and tracked status. Git inspection
+diagnostics on stderr withhold PARK even when Git exits successfully.
 Sparse checkouts and gitlinks are refused without entering any submodule.
 So are assume-unchanged or skip-worktree entries and
 Git environment overrides that can redirect the checkout or index. Fleet also

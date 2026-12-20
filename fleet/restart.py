@@ -737,10 +737,10 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             if tracked_files and not keep_uncommitted:
                 raise ValueError('uncommitted tracked/staged work: ' + json.dumps(tracked_files) +
                                  '; use --keep-uncommitted to preserve it')
-            branch, selected, _ = launcher._prepare_branch(c, ref, item, slot, dry_run=True,
-                                                           keep_uncommitted=keep_uncommitted,
-                                                           next_piece_branch=next_piece_branch,
-                                                           next_piece_candidates=next_piece_candidates)
+            branch, selected, _, _ = launcher._prepare_branch(c, ref, item, slot, dry_run=True,
+                                                               keep_uncommitted=keep_uncommitted,
+                                                               next_piece_branch=next_piece_branch,
+                                                               next_piece_candidates=next_piece_candidates)
             if next_piece_branch:
                 completion = selected
         except (ValueError, CommandError) as exc:
