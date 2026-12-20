@@ -132,9 +132,10 @@ def _completion(c, lane, pr, *, attestation=None, match_ready_pr=False):
     return {**proof, 'launch_id': lane.launch_id, **{key: lane.request[key] for key in bindings}}
 
 
-def _require_publication_quiescent(c, lane):
+def _require_publication_quiescent(c, lane, *, verified_pr):
     """Verify native publication state for all open PRs from the launch branch."""
-    repo, repo_id, branch = (lane.request.get(key) for key in ('repo', 'repo_id', 'branch'))
+    repo = c['repo'] if verified_pr else lane.request.get('repo')
+    repo_id, branch = lane.request.get('repo_id'), lane.request.get('branch')
     if (not repo or repo.casefold() != c['repo'].casefold()
             or type(repo_id) is not int or repo_id < 1 or not branch):
         raise ValueError('auto-merge retirement requires the repository and branch recorded at launch')
@@ -157,7 +158,7 @@ def _require_publication_quiescent(c, lane):
         live = gh(c, 'api', root)
         if live['id'] != repo_id or live['full_name'].casefold() != repo.casefold():
             raise ValueError('GitHub repository identity changed since launch')
-        query = urlencode({'state': 'open', 'head': f'{repo.split("/")[0]}:{branch}', 'per_page': 100})
+        query = urlencode({'state': 'open', 'head': f'{owner}:{branch}', 'per_page': 100})
         pages = gh(c, 'api', '--paginate', '--slurp', f'{root}/pulls?{query}')
         if not isinstance(pages, list) or not pages or not all(isinstance(page, list) for page in pages):
             raise ValueError(unavailable)
@@ -274,7 +275,7 @@ def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, e
         # Finish remote reads before proving the composer is idle.
         completion = None if error_ended else _completion(c, lane, pr, attestation=attestation, match_ready_pr=True)
         if lane.request.get('auto_merge') or c.get('publication', {}).get('mode') == 'auto_merge':
-            _require_publication_quiescent(c, lane)
+            _require_publication_quiescent(c, lane, verified_pr=pr is not None)
         error_proof = _error_ended(c, lane, slot, resume_note, attestation) if error_ended else None
         inventory = health.collect(c)
         tree = _exact_tree(inventory, slot)
