@@ -834,7 +834,7 @@ def _lane_admission(c, ref, requested, *, selected=None, writer=None, resume_par
         if not error or error['ref'] != ref or error['launch_id'] != resume_error_ended:
             raise ValueError('launch withheld: --resume-error-ended requires the exact released ERROR-ENDED launch '
                              'for this ref in the requested slot')
-        if error.get('error_class') != 'provider-outage':
+        if error.get('error_class') != 'provider-outage' or not error.get('error_model'):
             raise ValueError('launch withheld: ERROR-ENDED settlement lacks positive supported non-policy evidence')
     if ref is not None and any(lane.released_error and lane.released_error['ref'] == ref
                                for path, lane in folds.items()
@@ -1119,13 +1119,18 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
                'authority': {'executable': argv[0], 'file_identity': executable_id}}
     if base_head is not None:
         request['base_head'] = base_head
+    if successor.get('resume_error_ended') is not None:
+        error = log.snapshot().released_error
+        item = dispatcher.check_launch(c, ref, inventory, path, expected_plan=c['_model_selection']['plan_ref'])
+        _check_error_resume_item(c, error, item)
+        _check_error_resume_note(c, error)
     # Reserve once against fresh native inventory; never wait using an old sample.
     with state.lock(c, 'lane-admission', track_holder=False):
         folds = _lane_admission(c, ref, path, selected=path, writer=log, **successor)
         if successor.get('resume_error_ended') is not None:
             error = folds[path].released_error
             request['error_resume'] = {
-                key: error[key] for key in ('launch_id', 'resume_note', 'session_id', 'session_digest')
+                key: error[key] for key in ('launch_id', 'resume_note', 'session_id', 'session_digest', 'error_model')
             }
         _veto_unowned_panes(inventory, folds)
         _require_fresh_dispatch_quota(c, quota_snapshot)
@@ -1213,6 +1218,8 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False,
             if continue_merged:
                 merged = folds[slot].released_completion
         c = resolve_model(c, ref, model=model, thinking=thinking)
+        if error is not None and c['builder']['resolved_model'] != error['error_model']:
+            raise ValueError('launch withheld: ERROR-ENDED resume requires the same observed model')
         s = snapshot.collect(c, admission_only=logged)
         inventory = s.get('inventory', {})
         slots = c['builder']['slots']
@@ -1369,9 +1376,6 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False,
             _check_parked_item(park, item)
         if merged is not None:
             _check_merged_item(c, merged, item)
-        if error is not None:
-            _check_error_resume_item(c, error, item)
-            _check_error_resume_note(c, error)
         if not logged and legacy_pad.capture(c, item) != pad_identity:
             raise ValueError('launch withheld: Pad workspace or item changed during preparation')
         b = c['builder']
@@ -1573,7 +1577,8 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         session_dir = path / ('sessions-' + nonce)
         session_dir.mkdir(mode=0o700)
         session_id = str(uuid4())
-        argv = [executable, '--model', b['model'], '--thinking', b['thinking'], '--config', str(overlay),
+        launch_model = error['error_model'] if error is not None else b['model']
+        argv = [executable, '--model', launch_model, '--thinking', b['thinking'], '--config', str(overlay),
                 '--session-dir', str(session_dir), '--session-id', session_id, '@' + str(prompt_path)]
         bootstrap = (['--exec-pinned-builder', json.dumps(executable_id)] if logged else ['--exec-builder'])
         invocation = shlex.join(

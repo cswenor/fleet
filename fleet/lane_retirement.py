@@ -419,8 +419,8 @@ def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, e
         intent = {**_exact(lane), 'mode': 'exit', 'slot': lane.slot, 'process': process}
         if error_proof is not None:
             intent['error_ended'] = {**error_proof, 'session_id': lane.session_id, 'session_digest': proof['digest']}
-            if 'error_class' in proof:
-                intent['error_ended']['error_class'] = proof['error_class']
+            if 'error_model' in proof:
+                intent['error_ended'].update(error_class=proof['error_class'], error_model=proof['error_model'])
         if completion is not None:
             intent['completion'] = completion
         if abandon_proof is not None:

@@ -225,8 +225,8 @@ fleet --config CONFIG launch TASK-N --slot SLOT --resume-error-ended LAUNCH_ID
 
 Require the exact retired slot, Pad task, unchanged note and clean checkout.
 The published branch and direct backup must match retired HEAD. Normal launch
-gates apply, without hooks. No resume for policy refusals, rate limits,
-unknown causes or receipts without positive outage evidence.
+gates apply. No hooks or model changes. No resume for policy refusals, rate
+limits, unknown causes or receipts without positive outage and model evidence.
 
 ### Legacy builder stopped with an error
 

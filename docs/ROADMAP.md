@@ -555,8 +555,9 @@ after proving the exact pane is Run-unbound, preserving local work and recording
 a Pad resume note with a disposition line for each outstanding steering ID.
 Fleet checks that each exact ID has non-empty text and that `Next-Action` has
 non-placeholder text. Main owns the meaning of the note. `ERROR-ENDED` is
-not completion or PARK; once the lane is free, ordinary admission governs a
-fresh same-task launch. Rollout and the Matters incident recovery are separate.
+not completion or PARK. Same-task launch after release now requires TASK-664's
+[explicit verified outage resume](main/retire-builders.md#disposable-builder-stopped-with-an-error).
+Rollout and the Matters incident recovery are separate.
 
 **TASK-477:** Log-mode [auto-merge launches and retirement](design/lane-event-log.md#cutover-switch)
 retain the live publication guard and existing release policy. Retirement refuses

@@ -1630,12 +1630,13 @@ class RetirementTests(unittest.TestCase):
         self.agent['programStatus'] = {'state': 'error'}
         final = self.events[-1]['message']
         final.update(stopReason='error', content=[])
-        outage = dict(errorId=0x21000, errorStatus=503, errorMessage='503 Service Unavailable')
+        outage = dict(errorId=0x21000, errorStatus=503, errorMessage='503 Service Unavailable',
+                      provider='openai-codex', model='gpt-6.2-sol')
         for change in (
             {'errorId': None}, {'errorStatus': None}, {'errorId': 503}, {'errorId': 0x21000 | 0x8000},
             {'errorId': 0x21000 | 0x4000}, {'errorId': 0x21000 | 0x2000}, {'errorStatus': 429},
             {'errorStatus': 504}, {'errorMessage': '503 Service Unavailable; cyber_policy'},
-            {'errorMessage': 'unknown upstream error'},
+            {'errorMessage': 'unknown upstream error'}, {'provider': None}, {'model': ''},
         ):
             with self.subTest(change=change):
                 final.update(outage | change)
@@ -1644,8 +1645,8 @@ class RetirementTests(unittest.TestCase):
                 self.assertNotIn('error_class', proof)
         final.update(outage)
         self.write_log()
-        self.assertEqual(restart._idle(self.c, self.record, self.tree, 'target', error_ended=True)
-                         ['error_class'], 'provider-outage')
+        proof = restart._idle(self.c, self.record, self.tree, 'target', error_ended=True)
+        self.assertEqual((proof['error_class'], proof['error_model']), ('provider-outage', 'openai-codex/gpt-6.2-sol'))
         self.events.insert(-1, {'type': 'message', 'message': {
             'role': 'assistant', 'stopReason': 'error', 'errorId': 0xD000, 'errorMessage': 'cyber_policy',
         }})

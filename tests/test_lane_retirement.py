@@ -222,7 +222,8 @@ class LaneRetirementTests(unittest.TestCase):
             {'type': 'session', 'id': 'uuid', 'cwd': self.slot},
             {'type': 'message', 'message': {'role': 'assistant', 'stopReason': 'error',
                                           'errorId': 0x21000, 'errorStatus': 503,
-                                          'errorMessage': 'Service Unavailable', 'content': []}},
+                                          'errorMessage': 'Service Unavailable', 'content': [],
+                                          'provider': 'test', 'model': 'default'}},
         ))) + '\n')
         self.idle.side_effect = lambda _, record, tree, handle, **kwargs: {
             **restart._session(record, tree['path'], **kwargs), 'process': self.process,
@@ -237,9 +238,9 @@ class LaneRetirementTests(unittest.TestCase):
             log.append('cancel_reservation', {'launch_id': 'cancelled', 'reason': 'no terminal created'},
                        expected_seq=reserved.seq)
         (Path(self.slot) / 'rules.md').write_text('Project rules\n')
-        self.c['builder'].update(max=1, rules_file='rules.md', footer='', model='test/default',
+        self.c['builder'].update(max=1, rules_file='rules.md', footer='', model='alias-that-must-not-be-used',
                                  resolved_model='test/default', thinking='medium',
-                                 allowed_models={'test/alternate': ['medium']})
+                                 allowed_models={'other/alternate': ['medium'], 'test/alternate': ['medium']})
         self.c.update(hooks={}, orca='/orca')
         self.c['quota']['reserve_percent'] = 10
         git('remote', 'add', 'origin', 'https://github.com/test/project.git')
@@ -291,11 +292,23 @@ class LaneRetirementTests(unittest.TestCase):
                   'started', {**lanelog._launch_observation(accepted), 'proof': {'source': 'journal'}},
               ))):
             invoke(*args, '--model', 'test/alternate', '--thinking', 'high', error='not allowed')
+            invoke(*args, '--model', 'other/alternate', '--thinking', 'medium', error='same observed model')
+            invoke(*args, '--model', 'test/alternate', '--thinking', 'medium', error='same observed model')
+            with patch.dict(self.c['builder'], model='other/alternate', resolved_model='other/alternate'):
+                invoke(*args, error='same observed model')
             pad_item.return_value = item | {'id': 'replacement'}
             invoke(*args, error='Pad workspace and item must match')
             pad_item.return_value = item
             with patch.dict(note, body=note['body'] + '\nEdited after retirement'):
                 invoke(*args, error='resume note changed')
+            def edit_note_during_preparation(*args, **kwargs):
+                note['body'] += '\nEdited during preparation'
+            saved_body = note['body']
+            with patch.object(launcher, 'check_saved_resets', side_effect=edit_note_during_preparation):
+                try:
+                    invoke(*args, error='resume note changed')
+                finally:
+                    note['body'] = saved_body
             for remote in (None, main):
                 invoke(*args, error='requires the published branch at the recorded retired HEAD')
             remote = head
@@ -307,14 +320,15 @@ class LaneRetirementTests(unittest.TestCase):
             git('update-ref', 'HEAD', head)
             self.assertEqual(self.journal.read_bytes(), seed)
             native.assert_not_called()
-            receipt = invoke(*args, '--model', 'test/alternate', '--thinking', 'medium')
+            receipt = invoke(*args)
 
         self.assertEqual((receipt['phase'], receipt['branch']), ('STARTED', 'task'))
         self.assertNotEqual(receipt['session_id'], 'uuid')
         current = self.fold()
         self.assertEqual(current.request['error_resume']['session_id'], 'uuid')
         self.assertEqual(current.request['error_resume']['resume_note'], 'note')
-        self.assertEqual(current.request['argv'][1:5], ['--model', 'test/alternate', '--thinking', 'medium'])
+        self.assertEqual(current.request['error_resume']['error_model'], 'test/default')
+        self.assertEqual(current.request['argv'][1:5], ['--model', 'test/default', '--thinking', 'medium'])
         self.assertEqual((git('rev-parse', 'HEAD'), git('rev-parse', backup)), (head, head))
         self.assertTrue((Path(self.slot) / 'rules.md').is_file())
 

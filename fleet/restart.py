@@ -544,7 +544,10 @@ def _session(record, slot, previous=None, *, stopped=None, error_ended=False):
     proof = {'path': str(log), 'id': headers[0]['id'],
              'digest': hashlib.sha256(data).hexdigest(), 'size': len(data)}
     if classification:
-        proof['error_class'] = classification
+        provider, model = final.get('provider'), final.get('model')
+        if (isinstance(provider, str) and re.fullmatch(r'[A-Za-z0-9_-]+', provider)
+                and isinstance(model, str) and re.fullmatch(r'[^\s]+', model)):
+            proof.update(error_class=classification, error_model=f'{provider}/{model}')
     for event in events:
         if event.get('type') == 'model_change':
             proof['model'] = event.get('model')
