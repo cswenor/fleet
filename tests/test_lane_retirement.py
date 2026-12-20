@@ -213,6 +213,39 @@ class LaneRetirementTests(unittest.TestCase):
             launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_error_ended='launch')
         self.assertEqual(launcher._lane_admission(self.c, 'TASK-2', self.slot)[self.slot].phase, 'FREE')
 
+    def test_unrelated_lane_reuse_does_not_remove_error_resume_restriction(self):
+        self.error_checkout()
+        original = self.fold()
+        self.retire_error()
+        self.c['builder']['max'] = 1
+        with lanelog.locked(self.c, self.slot, existing=True) as log:
+            free = log.snapshot()
+            request = {**original.request, 'pad_item_id': 'other-item',
+                       'argv': ['/bin/omp', '--session-id', 'other-session']}
+            reserved = log.append('reserve', {'launch_id': 'other', 'ref': 'TASK-2', 'session_id': 'other-session',
+                                              'request': request}, expected_seq=free.seq)
+            pending = log.append('dispatch_intent', {'launch_id': reserved.launch_id, 'intent': {
+                'mode': 'create', 'slot': reserved.slot, 'session_id': reserved.session_id,
+                'worktree': request['worktree'],
+            }}, expected_seq=reserved.seq)
+            acceptance = lanelog._native_launch_acceptance(pending, {'terminal': {
+                'handle': 'other-pane', 'incarnationId': 'other-inc', 'worktreeId': request['worktree'],
+            }})
+            dispatched = log.append('dispatch_accepted', acceptance, expected_seq=pending.seq)
+            identity = {'launch_id': dispatched.launch_id, 'session_id': dispatched.session_id,
+                        'terminal': dispatched.terminal, 'incarnation': dispatched.incarnation}
+            settled = log.append('settled_outcome', {**lanelog._launch_observation(dispatched),
+                'evidence': {**identity, 'disposition': 'NEVER-STARTED', 'proof': {'source': 'fixture'}},
+            }, expected_seq=dispatched.seq)
+            released = log.append('release', {'launch_id': settled.launch_id, 'shell': {
+                **identity, 'observed_slot': settled.slot, 'observed_seq': settled.seq,
+                'state': 'WITNESSED-CLOSED', 'proof': {'source': 'fixture'},
+            }}, expected_seq=settled.seq)
+        self.assertEqual(released.phase, 'FREE')
+        with self.assertRaisesRegex(ValueError, 'requires an eligible exact --resume-error-ended'):
+            launcher._lane_admission(self.c, 'TASK-1', self.slot)
+        self.assertEqual(launcher._lane_admission(self.c, 'TASK-3', self.slot)[self.slot].phase, 'FREE')
+
     def test_cli_resumes_only_the_exact_error_settlement_without_moving_refs(self):
         git, backup, head, note = self.error_checkout()
         original = self.fold()
@@ -309,6 +342,21 @@ class LaneRetirementTests(unittest.TestCase):
                     invoke(*args, error='resume note changed')
                 finally:
                     note['body'] = saved_body
+            eligible = True
+
+            def check_eligibility(*args, **kwargs):
+                if not eligible:
+                    raise ValueError('launch withheld: item is now blocked')
+                return item
+
+            def block_during_note_lookup(*args, **kwargs):
+                nonlocal eligible
+                eligible = False
+                return [note]
+
+            with (patch.object(launcher.dispatcher, 'check_launch', side_effect=check_eligibility),
+                  patch.object(lane_threads, 'json_run', side_effect=block_during_note_lookup)):
+                invoke(*args, error='item is now blocked')
             for remote in (None, main):
                 invoke(*args, error='requires the published branch at the recorded retired HEAD')
             remote = head
@@ -325,6 +373,7 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual((receipt['phase'], receipt['branch']), ('STARTED', 'task'))
         self.assertNotEqual(receipt['session_id'], 'uuid')
         current = self.fold()
+        self.assertNotIn(('workspace', 'item'), current.unresolved_errors)
         self.assertEqual(current.request['error_resume']['session_id'], 'uuid')
         self.assertEqual(current.request['error_resume']['resume_note'], 'note')
         self.assertEqual(current.request['error_resume']['error_model'], 'test/default')

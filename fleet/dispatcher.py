@@ -395,7 +395,7 @@ def _log_proposal(c):
 
     claims = [(lane.ref, path, 'lane log') for path, lane in folds.items() if lane.phase != 'FREE']
     retired = {(lane.released_completion or {}).get('finished_ref') for lane in folds.values()}
-    retired.update(lane.released_error['ref'] for lane in folds.values() if lane.released_error is not None)
+    retired.update(error['ref'] for lane in folds.values() for error in lane.unresolved_errors.values())
     free = next((slot['path'] for slot in slots if not slot['reasons']), None)
     max_age = c['quota']['max_age_seconds']
     proposal = None

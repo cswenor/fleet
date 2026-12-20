@@ -227,6 +227,7 @@ Require the exact retired slot, Pad task, unchanged note and clean checkout.
 The published branch and direct backup must match retired HEAD. Normal launch
 gates apply. No hooks or model changes. No resume for policy refusals, rate
 limits, unknown causes or receipts without positive outage and model evidence.
+Reusing the slot for another task does not lift these restrictions.
 
 ### Legacy builder stopped with an error
 

@@ -829,17 +829,18 @@ def _lane_admission(c, ref, requested, *, selected=None, writer=None, resume_par
                 or retired.released_completion['finished_ref'] != ref):
             raise ValueError('launch withheld: --continue-merged requires ordinary PR retirement '
                              'for this ref in the requested slot')
-    if resume_error_ended is not None:
-        error = folds[requested].released_error
-        if not error or error['ref'] != ref or error['launch_id'] != resume_error_ended:
-            raise ValueError('launch withheld: --resume-error-ended requires the exact released ERROR-ENDED launch '
-                             'for this ref in the requested slot')
-        if error.get('error_class') != 'provider-outage' or not error.get('error_model'):
-            raise ValueError('launch withheld: ERROR-ENDED settlement lacks positive supported non-policy evidence')
-    if ref is not None and any(lane.released_error and lane.released_error['ref'] == ref
-                               for path, lane in folds.items()
-                               if resume_error_ended is None or path != requested):
-        raise ValueError('launch withheld: ERROR-ENDED task requires an eligible exact --resume-error-ended settlement')
+    if ref is not None:
+        restrictions = [(path, error) for path, lane in folds.items() for error in lane.unresolved_errors.values()
+                        if error['ref'] == ref]
+        if resume_error_ended is not None:
+            if (len(restrictions) != 1 or restrictions[0][0] != requested
+                    or restrictions[0][1]['launch_id'] != resume_error_ended):
+                raise ValueError('launch withheld: --resume-error-ended requires the exact released ERROR-ENDED launch '
+                                 'for this ref in the requested slot')
+            if not lanelog._error_resume_proof(restrictions[0][1]):
+                raise ValueError('launch withheld: ERROR-ENDED settlement lacks positive supported non-policy evidence')
+        elif restrictions:
+            raise ValueError('launch withheld: ERROR-ENDED task requires an eligible exact --resume-error-ended settlement')
     if ref is not None and any((lane.released_completion or {}).get('finished_ref') == ref
                                for path, lane in folds.items()
                                if not ((resume_parked or continue_merged) and path == requested)):
@@ -1106,8 +1107,12 @@ def _require_fresh_dispatch_quota(c, quota_snapshot):
 
 
 def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session_dir, executable_id,
-                     command, item, repo_id, *, quota_snapshot, base_head=None, **successor):
+                     command, item, repo_id, *, quota_snapshot, base_head=None, retired_error=None, **successor):
     path = w['path']
+    if retired_error is not None:
+        _check_error_resume_note(c, retired_error)
+        item = dispatcher.check_launch(c, ref, inventory, path, expected_plan=c['_model_selection']['plan_ref'])
+        _check_error_resume_item(c, retired_error, item)
     intent = {'mode': 'create', 'slot': state.slot_key(path),
               'session_id': session_id, 'worktree': w['id']}
     request = {'argv': argv, 'journal_dir': str(session_dir), 'worktree': w['id'],
@@ -1119,19 +1124,11 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
                'authority': {'executable': argv[0], 'file_identity': executable_id}}
     if base_head is not None:
         request['base_head'] = base_head
-    if successor.get('resume_error_ended') is not None:
-        error = log.snapshot().released_error
-        item = dispatcher.check_launch(c, ref, inventory, path, expected_plan=c['_model_selection']['plan_ref'])
-        _check_error_resume_item(c, error, item)
-        _check_error_resume_note(c, error)
+    if retired_error is not None:
+        request['error_resume'] = lanelog._error_resume_proof(retired_error)
     # Reserve once against fresh native inventory; never wait using an old sample.
     with state.lock(c, 'lane-admission', track_holder=False):
         folds = _lane_admission(c, ref, path, selected=path, writer=log, **successor)
-        if successor.get('resume_error_ended') is not None:
-            error = folds[path].released_error
-            request['error_resume'] = {
-                key: error[key] for key in ('launch_id', 'resume_note', 'session_id', 'session_digest', 'error_model')
-            }
         _veto_unowned_panes(inventory, folds)
         _require_fresh_dispatch_quota(c, quota_snapshot)
         reserved = log.append('reserve', {'launch_id': nonce, 'ref': ref, 'session_id': session_id,
@@ -1212,7 +1209,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False,
         if logged:
             folds = _initial_lane_admission(c, ref, slot, **successor)
             if resume_error_ended is not None:
-                error = folds[slot].released_error
+                error = next(row for row in folds[slot].unresolved_errors.values() if row['ref'] == ref)
             if resume_parked:
                 park = folds[slot].released_completion
             if continue_merged:
@@ -1603,7 +1600,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                 raise ValueError('slot worktree identity changed during preparation; launch withheld')
             outcome = _dispatch_logged(c, log, w, native, ref, nonce, session_id, argv,
                                        session_dir, executable_id, command, item, repo_id,
-                                       quota_snapshot=fresh, base_head=base_head, **successor)
+                                       quota_snapshot=fresh, base_head=base_head, retired_error=error, **successor)
             orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status',
                  'in-progress', '--comment', ref + ': fresh pinned builder launched')
             if c['hooks'].get('after_launch'):

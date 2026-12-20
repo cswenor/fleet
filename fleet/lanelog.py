@@ -1,6 +1,6 @@
 """Per-slot lifecycle log. Native actions and proof checks belong to callers."""
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -35,7 +35,7 @@ class Snapshot:
     park: dict | None = None
     released_completion: dict | None = None
     released_merge_attempt: tuple[str, int, str, str, str] | None = None
-    released_error: dict | None = None
+    unresolved_errors: dict[tuple[str, str], dict] = field(default_factory=dict)
     retirement_started_seq: int | None = None
     last_event: str | None = None
     origin: str | None = None
@@ -162,6 +162,17 @@ _SHELL_STATES = {'record_residue': ('RESIDUE',), 'release': ('CLEAN', 'WITNESSED
 
 def _text(value):
     return isinstance(value, str) and bool(value)
+
+
+def _error_pad_ids(request):
+    return request.get('pad_workspace_id'), request.get('pad_item_id')
+
+
+def _error_resume_proof(error):
+    keys = ('launch_id', 'resume_note', 'session_id', 'session_digest', 'error_model')
+    if error.get('error_class') == 'provider-outage' and all(_text(error.get(key)) for key in keys):
+        return {key: error[key] for key in keys}
+    return None
 
 
 def _validate_action(current, slot, kind, payload):
@@ -368,10 +379,11 @@ def _apply(current, event):
     origin = current.origin or kind
     released_completion = current.released_completion
     released_merge_attempt = current.released_merge_attempt
-    released_error = current.released_error
+    unresolved_errors = current.unresolved_errors
     if kind == 'release':
         released_merge_attempt = None
-        released_error = current.evidence.get('error_ended')
+        if error := current.evidence.get('error_ended'):
+            unresolved_errors = {**unresolved_errors, _error_pad_ids(current.request): error}
         released_completion = current.evidence.get('completion')
         if released_completion and released_completion.get('kind') == 'park':
             # Recover the Fleet branch and Pad identity from the retired launch,
@@ -392,23 +404,28 @@ def _apply(current, event):
     elif kind in ('dispatch_accepted', 'reconcile_dispatch_accepted'):
         released_completion = None
         released_merge_attempt = None
-        released_error = None
+        if resume := current.request.get('error_resume'):
+            key = _error_pad_ids(current.request)
+            error = unresolved_errors.get(key)
+            if error and current.ref == error['ref'] and resume == _error_resume_proof(error):
+                unresolved_errors = unresolved_errors.copy()
+                del unresolved_errors[key]
     if destination == 'FREE':
         return Snapshot(seq, slot=slot,
                         evidence=current.evidence if kind == 'release' else payload.get('evidence'),
                         shell=payload.get('shell'), park=park, released_completion=released_completion,
-                        released_merge_attempt=released_merge_attempt, released_error=released_error,
+                        released_merge_attempt=released_merge_attempt, unresolved_errors=unresolved_errors,
                         last_event=kind, origin=origin, cutover_pad_workspace=cutover_pad_workspace)
 
     if kind == 'reserve':
         return Snapshot(seq, slot=slot, phase=destination, park=park, released_completion=released_completion,
-                        released_merge_attempt=released_merge_attempt, released_error=released_error,
+                        released_merge_attempt=released_merge_attempt, unresolved_errors=unresolved_errors,
                         last_event=kind, origin=origin, cutover_pad_workspace=cutover_pad_workspace, **payload)
     changes = {key: value for key, value in payload.items()
                if key != 'resume_note' and not key.startswith('observed_')}
     changes.update(
         seq=seq, slot=slot, phase=destination or current.retiring_from, park=park, last_event=kind, origin=origin,
-        released_completion=released_completion, released_error=released_error,
+        released_completion=released_completion, unresolved_errors=unresolved_errors,
         intent=payload.get('intent'), retiring_from=current.phase if destination == 'RETIRING' else None,
     )
     if kind == 'dispatch_intent':
