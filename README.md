@@ -305,9 +305,9 @@ After verifying the fresh supervisor snapshot, bound Main confirms each
 `fleet --config "$CONFIG" launch TASK-123 --slot /path/to/slot-a`. Builders arm
 `watch-pr` asynchronously; Main uses [guarded `retire` and separate `launch`](docs/design/lane-event-log.md#disposable-log-mode-retire-and-launch).
 
-Fleet supervisors observe by default. For a one-shot snapshot, run
-`fleet --config "$CONFIG" serve --once --no-deliver`. Omitting `--no-deliver`
-is refused, as is `install-service --deliver`. Project configs must specify
+For a one-shot supervisor cycle, run `fleet --config "$CONFIG" serve --once --no-deliver`.
+`--no-deliver` disables legacy delivery, not [stall notices](docs/main/supervisor-health.md#health-signals-and-wake-delivery).
+Omitting it is refused, as is `install-service --deliver`. Project configs must specify
 `lane_log: log`. Legacy runtime, including observation and service installation,
 requires a [pinned historical build](docs/main/lane-cutover.md#quiesce-and-retire-under-legacy-authority).
 `fleet status` lists [idle, unowned PRs](docs/main/github-watch.md#idle-unowned-prs).
@@ -504,11 +504,11 @@ pending decision. Existing `coordinator.builder_wake`, `wake_cooldown_seconds`
 and `unwakeable_after_seconds` settings are accepted for config compatibility
 but no longer control supervision.
 
-Builder health flags remain visible in status and snapshots. Fleet no longer
-sends health flag alerts or their queued retries. Existing `builder.alert_recovery_cycles`
-and retired health names in `urgent.events` have no effect. If a custom
-`builder.footer` says Fleet alerts on stalled, idle or wrong-model builders,
-remove that guidance; use status or snapshots for those flags.
+Builder health flags remain visible in status and snapshots. Log-mode
+[stall notices](docs/main/supervisor-health.md#health-signals-and-wake-delivery)
+are separate from legacy health flags and their retired retries.
+`builder.alert_recovery_cycles` and retired health names in `urgent.events`
+have no effect.
 
 `stalled` uses the newest event timestamp in the authoritative launch's dedicated
 OMP session JSONL, never terminal output age (spinners repaint continuously).

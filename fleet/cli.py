@@ -217,7 +217,7 @@ def main():
     usage_token = None
     try:
         if args.command == 'serve' and not args.no_deliver:
-            raise ValueError('supervisor inbox delivery is retired; serve requires --no-deliver')
+            raise ValueError('legacy supervisor inbox delivery is retired; serve requires --no-deliver')
         if args.command == 'install-service' and args.deliver:
             raise ValueError('supervisor inbox delivery is retired; install-service does not allow --deliver')
         if args.command == 'wait' and args.summary and not args.save:

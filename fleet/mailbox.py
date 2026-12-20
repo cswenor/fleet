@@ -260,8 +260,9 @@ def classify(messages, coordinator):
         subject = message.get('subject')
         relay = (coordinator and message.get('from_handle') == coordinator
                  and isinstance(body, str) and body.startswith('[fleet '))
-        urgent = (relay and message.get('type') == 'question'
-                  and isinstance(subject, str) and subject.startswith('[urgent] '))
+        urgent = (relay and isinstance(subject, str)
+                  and ((message.get('type') == 'question' and subject.startswith('[urgent] '))
+                       or (message.get('type') == 'status' and subject.startswith('Stalled: '))))
         if urgent:
             kind = 'supervisor_urgent'
         elif message.get('type') in ('question', 'escalation'):
@@ -297,6 +298,7 @@ def wake_types(kinds):
 
 def _selected(rows, selected):
     return any(row['classification'] in ('builder_report', 'builder_decision_request')
+               or (row['classification'] == 'supervisor_urgent' and row.get('type') == 'status')
                or row.get('type') in selected for row in rows)
 
 

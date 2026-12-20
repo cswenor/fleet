@@ -225,6 +225,9 @@ def load(path, *, require_orca=True):
         minutes = b[key]
         if type(minutes) not in (int, float) or not math.isfinite(minutes) or minutes <= 0:
             raise ValueError(f'builder.{key} must be a positive finite number')
+    stall_notify = b.setdefault('stall_notify_seconds', 600)
+    if type(stall_notify) is not int or stall_notify < 1:
+        raise ValueError('builder.stall_notify_seconds must be a positive integer')
     if b['thinking'] not in THINKING_LEVELS:
         raise ValueError('invalid builder.thinking')
     validate_model_policy(b)
@@ -332,6 +335,13 @@ def load(path, *, require_orca=True):
         if not c['coordinator'].get(key):
             raise ValueError(f'missing coordinator.{key}')
     coordinator = c['coordinator']
+    escalation_run = coordinator.get('escalation_run')
+    if escalation_run is not None and (not isinstance(escalation_run, str)
+                                       or not re.fullmatch(r'run_[A-Za-z0-9_-]+', escalation_run)):
+        raise ValueError('coordinator.escalation_run must be a Run ID or null')
+    escalate_after = coordinator.setdefault('escalate_after_seconds', 1800)
+    if type(escalate_after) is not int or escalate_after < 1:
+        raise ValueError('coordinator.escalate_after_seconds must be a positive integer')
     coordinator.setdefault('expected_worktree_globs', [])
     patterns = coordinator['expected_worktree_globs']
     if (not isinstance(patterns, list) or

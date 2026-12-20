@@ -46,10 +46,9 @@ An explicit `--terminal` fallback is only for environments without the variable.
 
 `--wake-on KINDS` accepts comma-separated `question`, `escalation`, `urgent`,
 `builder`, `status`, or `all` (default `all`). Main selects
-`question,escalation,urgent,builder`: builder reports match the wait; routine
-supervisor status relays do not. This filter does not prevent Orca's own
-terminal notification on enqueue. `builder` matches `builder_report` and
-`builder_decision_request` classifications; sender/relay markers are advisory,
+`question,escalation,urgent,builder`: builder reports and `Stalled:` notices
+match; routine supervisor status relays do not. This filter does not prevent
+Orca's own terminal notification on enqueue. Sender/relay markers are advisory,
 not authenticated identity. `urgent` aliases native `question`; escalation
 remains selectable for supervised workers. Existing native-only selections
 retain native blocking behavior.

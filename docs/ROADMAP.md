@@ -134,6 +134,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-662:** Log-mode supervisors send [stall notices](main/supervisor-health.md#health-signals-and-wake-delivery)
+to Main and, for persistent stalls, to the configured escalation Run. No
+automatic recovery or terminal input. Rollout and project bindings are Main-owned.
+
 **TASK-660:** [Log-mode PR completion and retirement](main/installation.md#repo-moved-or-renamed)
 accept launches recorded before a GitHub repository rename only when both names
 still resolve to the recorded repository ID. All other PR proof checks remain
