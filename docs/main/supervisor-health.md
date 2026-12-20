@@ -32,6 +32,10 @@ without waiting for the idle limit.
 Current work, a live PR watch, an OMP background job (including async waits),
 and completed or parked lanes do not qualify. The notice includes the task,
 observed PR, idle age and diagnostic marker, not arbitrary terminal output.
+A current Codex diagnostic with an explicit content-policy code is labeled
+`Provider content-policy refusal` and directed to Main for triage only.
+The provider's text and code are not copied into mail; do not retry or
+resume the refused work.
 If still stalled `coordinator.escalate_after_seconds` (default 1800) after the
 Main notice, Fleet sends one question to `coordinator.escalation_run`, if set.
 The escalation Run must differ from Main's Run. Progress clears the episode.

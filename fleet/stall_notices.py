@@ -15,6 +15,12 @@ _ERROR = re.compile(
     r'You(?:\'ve| have) hit your usage limit|Usage limit (?:reached|exceeded)|Quota exceeded|'
     r'Spend a saved Claude reset|Provider refused|Request refused)\b', re.I)
 _CRASH = re.compile(r'^\s*(\[(?:Uncaught Exception|Recovery)\])', re.I)
+# OMP's Codex formatter appends (code=..., status=...) to the diagnostic.
+# Match that metadata, not mentions of a policy code in provider prose.
+_CODEX_POLICY = re.compile(
+    r'^\s*(?:[✗✘✖×!]\s*)?Codex (?:error event|response failed)(?::.*)?'
+    r'\s+\(code=(?:cyber_policy|content_policy_violation)(?:, status=[\w-]+)?\)\s*$', re.I)
+_POLICY_REFUSAL = 'Provider content-policy refusal'
 
 
 def _error_marker(text, rows, ui):
@@ -30,6 +36,9 @@ def _error_marker(text, rows, ui):
             start -= 1
         if rows[start].get('wrapped') is True:
             return None  # The diagnostic line starts outside the captured screen.
+    diagnostic = lines[start] if start == end - 1 else ''.join(lines[start:end])
+    if _CODEX_POLICY.match(diagnostic):
+        return _POLICY_REFUSAL
     if match := _CRASH.match(lines[start]) or _ERROR.match(lines[start]):
         return match[1]
     if ui == 'unknown':
@@ -192,6 +201,8 @@ def notify(c, snapshot):
             body = (f"[fleet {c['repo']}] Builder stall (launch {lane.launch_id})\nLane: {slot}\n"
                     f'Task: {lane.ref}\nPR: {", ".join(f"#{pr}" for pr in prs) or "none observed"}\n'
                     f'Idle minutes: {minutes}\nError: {marker or "none observed"}')
+            if marker == _POLICY_REFUSAL:
+                body += '\nMain triage only. Do not retry or resume the refused work.'
             if notice is None:
                 _send(c, row, episodes, episode, 'notice', coordinator['run'], 'status',
                       'Stalled: ' + label, body)
