@@ -63,6 +63,39 @@ def _final_stop(events, *, reason='stop'):
         raise ValueError(f'session has no final assistant {reason}; turn running or unfinished')
     if not _post_turn_metadata(events[last + 1:]):
         raise ValueError('session has later work or unknown events after final assistant stop')
+    return message
+
+
+# OMP v19.5.1 packages/ai/src/error/{flags,finalize}.ts: Class | Transient,
+# optionally with RetriesExhausted. Accept only the named unambiguous outages,
+# not the general transient flag (which also covers rate limits and other causes).
+_OUTAGE_IDS = (0x21000, 0x21400)
+_OUTAGES = {502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout'}
+_POLICY_ERROR = re.compile(r'\b(?:cyber_policy|content_filter|content_policy_violation)\b'
+                           r'|trusted access for cyber|content policy', re.IGNORECASE)
+
+
+def _error_ended_class(events, message):
+    status, error_id = message.get('errorStatus'), message.get('errorId')
+    if (type(status) is not int or status not in _OUTAGES
+            or type(error_id) is not int or error_id not in _OUTAGE_IDS):
+        return None
+    reason = _OUTAGES[status]
+    if message.get('errorMessage') not in (reason, f'{status} {reason}', f'HTTP {status} {reason}'):
+        return None
+    for event in events:
+        if event.get('type') != 'message':
+            continue
+        earlier = event.get('message', {})
+        if earlier.get('role') != 'assistant':
+            continue
+        error_id = earlier.get('errorId')
+        detail = earlier.get('errorMessage')
+        # AccountPolicy | ContentBlocked; consult diagnostics solely as a veto.
+        if (type(error_id) is int and error_id & 0xC000
+                or isinstance(detail, str) and _POLICY_ERROR.search(detail)):
+            return None
+    return 'provider-outage'
 
 
 
@@ -501,12 +534,17 @@ def _session(record, slot, previous=None, *, stopped=None, error_ended=False):
         raise ValueError('session log does not belong to this slot')
     if 'session_id' in record and headers[0].get('id') != record['session_id']:
         raise ValueError('session log header does not match the recorded session ID')
+    classification = None
     if stopped is None:
-        _final_stop(events, reason='error' if error_ended else 'stop')
+        final = _final_stop(events, reason='error' if error_ended else 'stop')
+        if error_ended:
+            classification = _error_ended_class(events, final)
     elif stopped.get('session') != headers[0].get('id'):
         raise ValueError('stop journal belongs to a different session')
     proof = {'path': str(log), 'id': headers[0]['id'],
              'digest': hashlib.sha256(data).hexdigest(), 'size': len(data)}
+    if classification:
+        proof['error_class'] = classification
     for event in events:
         if event.get('type') == 'model_change':
             proof['model'] = event.get('model')

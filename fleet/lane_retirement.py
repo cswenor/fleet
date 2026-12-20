@@ -1,4 +1,5 @@
 """Guarded retirement of a disposable log-mode launch."""
+from hashlib import sha256
 from pathlib import Path
 import re
 import sys
@@ -227,8 +228,7 @@ def _error_ended(c, lane, slot, resume_note, attestation):
 
     def verify_backup(head):
         line = f'{backup} {head}'
-        refs = lane_threads._inspect_git(slot, ('for-each-ref', '--format=%(refname) %(objectname) %(symref)', backup))
-        if line + ' ' not in refs.splitlines() or line not in note_lines:
+        if not lane_threads._direct_branch_at(slot, backup, head) or line not in note_lines:
             raise ValueError(f'{operation} requires a direct local backup at HEAD and a matching Pad line: {line}')
 
     branch, head = lane_threads._clean_checkout(
@@ -237,7 +237,9 @@ def _error_ended(c, lane, slot, resume_note, attestation):
     )
     return {'launch_id': lane.launch_id, 'ref': lane.ref, 'branch': branch, 'head': head,
             'backup_ref': backup, 'resume_note': resume_note, 'outstanding_steering': outstanding,
-            'attestation': attestation}
+            'attestation': attestation, 'note_digest': sha256(note.encode()).hexdigest(),
+            **{key: lane.request.get(key) for key in ('repo', 'repo_id', 'worktree', 'base_head',
+                                                      'pad_workspace', 'pad_workspace_id', 'pad_item_id')}}
 
 
 def _unpublished_checkout(c, lane, slot):
@@ -416,7 +418,9 @@ def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, e
         process = proof['process']
         intent = {**_exact(lane), 'mode': 'exit', 'slot': lane.slot, 'process': process}
         if error_proof is not None:
-            intent['error_ended'] = {**error_proof, 'session_digest': proof['digest']}
+            intent['error_ended'] = {**error_proof, 'session_id': lane.session_id, 'session_digest': proof['digest']}
+            if 'error_class' in proof:
+                intent['error_ended']['error_class'] = proof['error_class']
         if completion is not None:
             intent['completion'] = completion
         if abandon_proof is not None:

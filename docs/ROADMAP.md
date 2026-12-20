@@ -150,6 +150,13 @@ accept launches recorded before a GitHub repository rename only when both names
 still resolve to the recorded repository ID. All other PR proof checks remain
 in force. Main owns rollout and live Playset retirement verification.
 
+**TASK-664 (error-ended recovery):** Run-bound Main can explicitly [resume an
+ERROR-ENDED launch](main/retire-builders.md#disposable-builder-stopped-with-an-error)
+on its unchanged, published task branch after a verified provider outage.
+The clean checkout, backup ref, Pad task and resume note must still match.
+Policy refusals and unclassified errors remain triage-only; no retry or automatic
+relaunch. Rollout is Main-owned.
+
 **TASK-664 (stall notices):** A new diagnostic at a newer output boundary
 starts a [new stall episode](main/supervisor-health.md#health-signals-and-wake-delivery)
 with a fresh Main notice and escalation timer. Notices require the recorded

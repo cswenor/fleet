@@ -10,7 +10,7 @@ import sys
 import time
 from unittest.mock import patch
 
-from fleet import cli, lane_completion, lane_reconcile, lane_retirement, lane_threads, lanelog, launcher, state
+from fleet import cli, lane_completion, lane_reconcile, lane_retirement, lane_threads, lanelog, launcher, restart, state
 from fleet.commands import CommandError, run
 
 
@@ -207,7 +207,141 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
         self.assertTrue(self.idle.call_args.kwargs['error_ended'])
         self.c['builder']['max'] = 1
-        self.assertEqual(launcher._lane_admission(self.c, 'TASK-1', self.slot)[self.slot].phase, 'FREE')
+        with self.assertRaisesRegex(ValueError, 'requires an eligible exact --resume-error-ended'):
+            launcher._lane_admission(self.c, 'TASK-1', self.slot)
+        with self.assertRaisesRegex(ValueError, 'lacks positive supported non-policy evidence'):
+            launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_error_ended='launch')
+        self.assertEqual(launcher._lane_admission(self.c, 'TASK-2', self.slot)[self.slot].phase, 'FREE')
+
+    def test_cli_resumes_only_the_exact_error_settlement_without_moving_refs(self):
+        git, backup, head, note = self.error_checkout()
+        original = self.fold()
+        # Stock Codex v19.5.1 uses response.statusText for an empty HTTP error body.
+        session_log = self.session_dir / 'fixture_uuid.jsonl'
+        session_log.write_text('\n'.join(map(json.dumps, (
+            {'type': 'session', 'id': 'uuid', 'cwd': self.slot},
+            {'type': 'message', 'message': {'role': 'assistant', 'stopReason': 'error',
+                                          'errorId': 0x21000, 'errorStatus': 503,
+                                          'errorMessage': 'Service Unavailable', 'content': []}},
+        ))) + '\n')
+        self.idle.side_effect = lambda _, record, tree, handle, **kwargs: {
+            **restart._session(record, tree['path'], **kwargs), 'process': self.process,
+        }
+        self.retire_error()
+        with lanelog.locked(self.c, self.slot, existing=True) as log:
+            # Cancelled preparation never dispatched a pane and must not consume the settlement.
+            reserved = log.append('reserve', {
+                'launch_id': 'cancelled', 'ref': 'TASK-1', 'session_id': 'cancelled-session',
+                'request': {**original.request, 'argv': ['/bin/omp', '--session-id', 'cancelled-session']},
+            }, expected_seq=log.snapshot().seq)
+            log.append('cancel_reservation', {'launch_id': 'cancelled', 'reason': 'no terminal created'},
+                       expected_seq=reserved.seq)
+        (Path(self.slot) / 'rules.md').write_text('Project rules\n')
+        self.c['builder'].update(max=1, rules_file='rules.md', footer='', model='test/default',
+                                 resolved_model='test/default', thinking='medium',
+                                 allowed_models={'test/alternate': ['medium']})
+        self.c.update(hooks={}, orca='/orca')
+        self.c['quota']['reserve_percent'] = 10
+        git('remote', 'add', 'origin', 'https://github.com/test/project.git')
+        main = git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                   'commit-tree', 'HEAD^{tree}', '-m', 'main')
+        remote = head
+
+        def git_read(argv, cwd, **kwargs):
+            if argv[:5] == ['git', 'ls-remote', '--refs', '--heads', 'origin']:
+                return f'{main}\trefs/heads/main\n' + (f'{remote}\trefs/heads/task\n' if remote else '')
+            return run(argv, cwd, **kwargs)
+
+        def invoke(*args, error=None):
+            stdout, stderr = StringIO(), StringIO()
+            with (patch('fleet.config.load', return_value=self.c),
+                  patch.object(sys, 'argv', ['fleet', 'launch', 'TASK-1', *args]),
+                  redirect_stdout(stdout), redirect_stderr(stderr)):
+                code = cli.main()
+            self.assertEqual(code, 2 if error else 0, stderr.getvalue())
+            if error:
+                self.assertIn(error, stderr.getvalue())
+            else:
+                return json.loads(stdout.getvalue())
+
+        args = ('--slot', self.slot, '--resume-error-ended', 'launch')
+        seed = self.journal.read_bytes()
+        invoke('--resume-error-ended', 'launch', error='explicit --slot')
+        invoke('--slot', self.slot, error='requires an eligible exact --resume-error-ended')
+        invoke(*args[:-1], 'stale', error='requires the exact released ERROR-ENDED launch')
+        with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'builder'}):
+            invoke(*args, error='configured Main terminal identity')
+
+        fresh = {'inventory': self.inventory, 'github': {'repo_id': 9},
+                 'quota': {'provider': 'test', 'fetched_at': time.time()}}
+        item = {'ref': 'TASK-1', 'parent_ref': 'PLAN-1', 'workspace_id': 'workspace', 'id': 'item'}
+        new_pane = {'handle': 'new-pane', 'incarnationId': 'new-inc', 'worktreeId': 'worktree'}
+        with (patch.object(launcher.dispatcher, 'pad', side_effect=lambda *a: item if a[-1] == 'TASK-1'
+                           else {'ref': 'PLAN-1'}),
+              patch.object(launcher.dispatcher, 'check_launch', return_value=item) as pad_item,
+              patch.object(launcher.snapshot, 'collect', return_value=fresh),
+              patch.object(launcher, '_log_snapshot_admission', return_value={'may_start': True}),
+              patch.object(launcher, '_require_log_main'),
+              patch.object(launcher, 'require_session_id_support', return_value=('/bin/omp', [1, 2, 3, 4])),
+              patch.object(launcher, 'pin_executable', return_value=nullcontext(4)),
+              patch.object(launcher, 'check_saved_resets'),
+              patch.object(launcher, 'run', side_effect=git_read),
+              patch.object(launcher, 'orca', return_value={'terminal': new_pane}) as native,
+              patch.object(launcher, '_observe_startup', side_effect=lambda accepted, *_: (
+                  'started', {**lanelog._launch_observation(accepted), 'proof': {'source': 'journal'}},
+              ))):
+            invoke(*args, '--model', 'test/alternate', '--thinking', 'high', error='not allowed')
+            pad_item.return_value = item | {'id': 'replacement'}
+            invoke(*args, error='Pad workspace and item must match')
+            pad_item.return_value = item
+            with patch.dict(note, body=note['body'] + '\nEdited after retirement'):
+                invoke(*args, error='resume note changed')
+            for remote in (None, main):
+                invoke(*args, error='requires the published branch at the recorded retired HEAD')
+            remote = head
+            git('update-ref', backup, main)
+            invoke(*args, error='requires the recorded direct backup ref')
+            git('update-ref', backup, head)
+            git('update-ref', 'HEAD', main)
+            invoke(*args, error='requires the recorded retired HEAD')
+            git('update-ref', 'HEAD', head)
+            self.assertEqual(self.journal.read_bytes(), seed)
+            native.assert_not_called()
+            receipt = invoke(*args, '--model', 'test/alternate', '--thinking', 'medium')
+
+        self.assertEqual((receipt['phase'], receipt['branch']), ('STARTED', 'task'))
+        self.assertNotEqual(receipt['session_id'], 'uuid')
+        current = self.fold()
+        self.assertEqual(current.request['error_resume']['session_id'], 'uuid')
+        self.assertEqual(current.request['error_resume']['resume_note'], 'note')
+        self.assertEqual(current.request['argv'][1:5], ['--model', 'test/alternate', '--thinking', 'medium'])
+        self.assertEqual((git('rev-parse', 'HEAD'), git('rev-parse', backup)), (head, head))
+        self.assertTrue((Path(self.slot) / 'rules.md').is_file())
+
+    def test_cli_wont_resume_a_policy_refusal_even_if_the_pad_note_claims_an_outage(self):
+        _, _, _, note = self.error_checkout()
+        note['body'] = note['body'].replace('Finish the test', 'Resume after an outage')
+        log = self.session_dir / 'fixture_uuid.jsonl'
+        log.write_text('\n'.join(map(json.dumps, (
+            {'type': 'session', 'id': 'uuid', 'cwd': self.slot},
+            {'type': 'message', 'message': {'role': 'assistant', 'stopReason': 'error', 'content': [],
+                                          'errorId': 0xD000, 'errorMessage': 'cyber_policy'}},
+        ))) + '\n')
+        self.idle.side_effect = lambda _, record, tree, handle, **kwargs: {
+            **restart._session(record, tree['path'], **kwargs), 'process': self.process,
+        }
+        self.retire_error()
+        self.c['builder']['max'] = 1
+        self.c['hooks'] = {}
+        seed = self.journal.read_bytes()
+        stderr = StringIO()
+        with (patch('fleet.config.load', return_value=self.c),
+              patch.object(sys, 'argv', ['fleet', 'launch', 'TASK-1', '--slot', self.slot,
+                                         '--resume-error-ended', 'launch']),
+              redirect_stderr(stderr)):
+            self.assertEqual(cli.main(), 2)
+        self.assertIn('lacks positive supported non-policy evidence', stderr.getvalue())
+        self.assertEqual(self.journal.read_bytes(), seed)
 
     def test_error_exit_with_lost_receipt_can_only_reconcile(self):
         self.error_checkout()

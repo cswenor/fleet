@@ -36,6 +36,8 @@ def main():
                            help='log mode only: resume the same ref after PARK retirement in the explicit --slot')
     successor.add_argument('--continue-merged', action='store_true',
                            help='log mode only: start the next piece after same-ref FRESH-READY and retire --pr')
+    successor.add_argument('--resume-error-ended', metavar='LAUNCH_ID',
+                           help='log mode only: resume an eligible ERROR-ENDED launch in the explicit --slot')
     p.add_argument('--drill-usage-file', help='test-only additional launch withhold, never bypasses real quota')
     p.add_argument('--model', help='one-shot resolved provider/model; requires --thinking and an allowed pair')
     p.add_argument('--thinking', help='one-shot thinking level; requires --model')
@@ -402,7 +404,8 @@ def main():
             from .launcher import launch
             print(json.dumps(launch(c, args.ref, args.slot, model=args.model, thinking=args.thinking,
                                     resume_parked=args.resume_parked,
-                                    continue_merged=args.continue_merged), indent=2))
+                                    continue_merged=args.continue_merged,
+                                    resume_error_ended=args.resume_error_ended), indent=2))
             return 0
         if args.command == 'restart':
             from .restart import restart

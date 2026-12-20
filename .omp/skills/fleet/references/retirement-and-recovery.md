@@ -217,8 +217,16 @@ Fleet journals intent before one `/exit`. If the result is uncertain, use
 `reconcile --slot SLOT --launch LAUNCH_ID --seq N` from Main with the current
 journal sequence; do not retry input or close the pane. Zero exit and confirmed
 vacancy are separate proofs. `ERROR-ENDED` is not completion, PARK or
-FRESH-READY. Once `FREE`, Main may use normal `fleet launch TASK-N --slot SLOT`
-for a fresh session on the clean same-task branch, subject to all launch gates.
+FRESH-READY. After verified outage and vacancy, Run-bound Main may explicitly run:
+
+```sh
+fleet --config CONFIG launch TASK-N --slot SLOT --resume-error-ended LAUNCH_ID
+```
+
+Require the exact retired slot, Pad task, unchanged note and clean checkout.
+The published branch and direct backup must match retired HEAD. Normal launch
+gates apply, without hooks. No resume for policy refusals, rate limits,
+unknown causes or receipts without positive outage evidence.
 
 ### Legacy builder stopped with an error
 

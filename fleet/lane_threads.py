@@ -298,19 +298,22 @@ def _has_action_outside_placeholders(action):
     return False
 
 
-def _resume_note(c, lane, resume_note, *, operation, require_concrete_action=False):
-    launch = lane.request
+def _resume_note_row(c, ref, launch, resume_note, *, operation):
     workspace_id, item_id = launch.get('pad_workspace_id'), launch.get('pad_item_id')
     if not workspace_id or not item_id or launch.get('pad_workspace') != c['pad_workspace']:
         raise ValueError(f'{operation} requires the Pad workspace and item IDs recorded at launch')
     lane_completion._require_clock(c)
     comments = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'comments',
-                         lane.ref, '--format', 'json'], c['root'])
+                         ref, '--format', 'json'], c['root'])
     notes = [row for row in comments if row.get('id') == resume_note]
     if (len(notes) != 1 or notes[0].get('workspace_id') != workspace_id
             or notes[0].get('item_id') != item_id):
         raise ValueError(f'{operation} requires the exact resume-note comment on the recorded Pad item')
-    note = notes[0]
+    return notes[0]
+
+
+def _resume_note(c, lane, resume_note, *, operation, require_concrete_action=False):
+    note = _resume_note_row(c, lane.ref, lane.request, resume_note, operation=operation)
     prefix = f'{lane.ref} resume: Next-Action:'
     if require_concrete_action:
         first = next(iter(note['body'].splitlines()), '')
@@ -330,6 +333,11 @@ def _resume_note(c, lane, resume_note, *, operation, require_concrete_action=Fal
 
 
 _GIT = ('git', '--no-replace-objects')
+
+
+def _direct_branch_at(slot, ref, head):
+    listing = _inspect_git(slot, ('for-each-ref', '--format=%(refname) %(objectname) %(symref)', ref))
+    return f'{ref} {head} ' in listing.splitlines()
 
 
 def _inspect_git(slot, args, *, text=True):

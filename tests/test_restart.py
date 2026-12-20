@@ -1626,6 +1626,32 @@ class RetirementTests(unittest.TestCase):
                     self.assertEqual(proof['id'], 'session')
                     self.assertEqual(self.sent, [])
 
+    def test_error_ended_operational_proof_rejects_missing_policy_and_conflicting_evidence(self):
+        self.agent['programStatus'] = {'state': 'error'}
+        final = self.events[-1]['message']
+        final.update(stopReason='error', content=[])
+        outage = dict(errorId=0x21000, errorStatus=503, errorMessage='503 Service Unavailable')
+        for change in (
+            {'errorId': None}, {'errorStatus': None}, {'errorId': 503}, {'errorId': 0x21000 | 0x8000},
+            {'errorId': 0x21000 | 0x4000}, {'errorId': 0x21000 | 0x2000}, {'errorStatus': 429},
+            {'errorStatus': 504}, {'errorMessage': '503 Service Unavailable; cyber_policy'},
+            {'errorMessage': 'unknown upstream error'},
+        ):
+            with self.subTest(change=change):
+                final.update(outage | change)
+                self.write_log()
+                proof = restart._idle(self.c, self.record, self.tree, 'target', error_ended=True)
+                self.assertNotIn('error_class', proof)
+        final.update(outage)
+        self.write_log()
+        self.assertEqual(restart._idle(self.c, self.record, self.tree, 'target', error_ended=True)
+                         ['error_class'], 'provider-outage')
+        self.events.insert(-1, {'type': 'message', 'message': {
+            'role': 'assistant', 'stopReason': 'error', 'errorId': 0xD000, 'errorMessage': 'cyber_policy',
+        }})
+        self.write_log()
+        self.assertNotIn('error_class', restart._idle(self.c, self.record, self.tree, 'target', error_ended=True))
+
     def test_terminal_error_requires_both_error_signals_and_a_quiescent_composer(self):
         def prove():
             return restart._idle(self.c, self.record, self.tree, 'target', error_ended=True)

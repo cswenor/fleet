@@ -1,6 +1,7 @@
 """Explicit guarded fresh launches; reuse only a terminal at a verified shell prompt."""
 from contextlib import contextmanager, nullcontext, ExitStack
 from collections import deque
+from hashlib import sha256
 from pathlib import Path
 import json
 import os
@@ -570,6 +571,18 @@ def _check_prepared_ordinary_checkout(slot, branch, *, keep_uncommitted):
     _require_ordinary_clean_tracked(slot, env, keep_uncommitted=keep_uncommitted)
 
 
+def _require_no_git_operation(slot, env):
+    # A clean index and pinned HEAD can coexist with an unfinished operation.
+    for marker in ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge',
+                   'rebase-apply', 'BISECT_LOG', 'sequencer'):
+        path = run(['git', 'rev-parse', '--git-path', marker], slot, env=env).removesuffix('\n')
+        try:
+            (Path(slot) / path).lstat()
+        except FileNotFoundError:
+            continue
+        raise ValueError(f'launch withheld: Git operation in progress ({marker}); finish or abort it and retry')
+
+
 def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False,
                     next_piece_branch=None, next_piece_candidates=(), resume_branch=None,
                     merged_piece=None, abandoned=None):
@@ -601,15 +614,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         return main
 
     if merged_piece is not None:
-        # A clean index and pinned HEAD can coexist with an unfinished operation.
-        for marker in ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge',
-                       'rebase-apply', 'BISECT_LOG', 'sequencer'):
-            path = git('rev-parse', '--git-path', marker).removesuffix('\n')
-            try:
-                (Path(slot) / path).lstat()
-            except FileNotFoundError:
-                continue
-            raise ValueError(f'launch withheld: Git operation in progress ({marker}); finish or abort it and retry')
+        _require_no_git_operation(slot, env)
 
     # An inherited Git override must not select the no-switch route for another checkout.
     raw_branch = git('branch', '--show-current').removesuffix('\n')
@@ -791,7 +796,7 @@ def _imported_lane(c, log, path):
 
 
 def _lane_admission(c, ref, requested, *, selected=None, writer=None, resume_parked=False,
-                    continue_merged=False):
+                    continue_merged=False, resume_error_ended=None):
     """Classify every configured lane; never count a missing or busy log as free."""
     folds = {}
     for path in c['builder']['slots']:
@@ -824,6 +829,17 @@ def _lane_admission(c, ref, requested, *, selected=None, writer=None, resume_par
                 or retired.released_completion['finished_ref'] != ref):
             raise ValueError('launch withheld: --continue-merged requires ordinary PR retirement '
                              'for this ref in the requested slot')
+    if resume_error_ended is not None:
+        error = folds[requested].released_error
+        if not error or error['ref'] != ref or error['launch_id'] != resume_error_ended:
+            raise ValueError('launch withheld: --resume-error-ended requires the exact released ERROR-ENDED launch '
+                             'for this ref in the requested slot')
+        if error.get('error_class') != 'provider-outage':
+            raise ValueError('launch withheld: ERROR-ENDED settlement lacks positive supported non-policy evidence')
+    if ref is not None and any(lane.released_error and lane.released_error['ref'] == ref
+                               for path, lane in folds.items()
+                               if resume_error_ended is None or path != requested):
+        raise ValueError('launch withheld: ERROR-ENDED task requires an eligible exact --resume-error-ended settlement')
     if ref is not None and any((lane.released_completion or {}).get('finished_ref') == ref
                                for path, lane in folds.items()
                                if not ((resume_parked or continue_merged) and path == requested)):
@@ -836,14 +852,13 @@ def _lane_admission(c, ref, requested, *, selected=None, writer=None, resume_par
 _LANE_ADMISSION_WAIT = 15
 
 
-def _initial_lane_admission(c, ref, requested, *, resume_parked, continue_merged):
+def _initial_lane_admission(c, ref, requested, **successor):
     """Wait briefly for a readable initial fold before external observations."""
     deadline = time.monotonic() + _LANE_ADMISSION_WAIT
     last_busy = None
     while True:
         try:
-            folds = _lane_admission(c, ref, requested, resume_parked=resume_parked,
-                                    continue_merged=continue_merged)
+            folds = _lane_admission(c, ref, requested, **successor)
         except state.SlotBusy as busy:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -868,6 +883,45 @@ def _check_merged_item(c, merge, item):
     if (merge['pad_workspace'] != c['pad_workspace']
             or legacy_pad.item_ids(item) != (merge['pad_workspace_id'], merge['pad_item_id'])):
         raise ValueError('launch withheld: current Pad workspace and item must match the retired merge')
+
+
+def _check_error_resume_item(c, error, item):
+    if (error['pad_workspace'] != c['pad_workspace']
+            or legacy_pad.item_ids(item) != (error['pad_workspace_id'], error['pad_item_id'])):
+        raise ValueError('launch withheld: current Pad workspace and item must match the ERROR-ENDED launch')
+
+
+def _check_error_resume_note(c, error):
+    from .lane_threads import _resume_note_row
+    note = _resume_note_row(c, error['ref'], error, error['resume_note'], operation='error-ended resume')
+    if sha256(note['body'].encode()).hexdigest() != error['note_digest']:
+        raise ValueError('launch withheld: ERROR-ENDED resume note changed after retirement')
+
+
+def _check_error_resume_checkout(c, slot, error):
+    from .lane_threads import _clean_checkout, _direct_branch_at
+    operation = 'error-ended resume'
+    env = _ordinary_git_env()
+    _check_branch_git_context(slot, env, switching=False)
+    _check_launch_origin(c, slot, purpose=operation, env=env)
+    _require_no_git_operation(slot, env)
+
+    def verify(head):
+        if head != error['head']:
+            raise ValueError(f'{operation} requires the recorded retired HEAD')
+        if not _direct_branch_at(slot, error['backup_ref'], head):
+            raise ValueError(f'{operation} requires the recorded direct backup ref at retired HEAD')
+
+    transport = {key: os.environ[key] for key in ('GIT_SSH_COMMAND', 'GIT_SSH', 'GIT_SSH_VARIANT',
+                                                  'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_TERMINAL_PROMPT')
+                 if key in os.environ}
+    transport_env = env | transport
+    _, published = _ordinary_origin_heads(
+        lambda *args, **kwargs: run(['git', *args], slot, env=transport_env, **kwargs), error['branch'])
+    if published != error['head']:
+        raise ValueError(f'{operation} requires the published branch at the recorded retired HEAD')
+    _clean_checkout(slot, error['branch'], verify, operation=operation,
+                    dirty_error=f'{operation} requires a clean tracked worktree')
 
 
 def _veto_unowned_panes(inventory, folds):
@@ -1052,8 +1106,7 @@ def _require_fresh_dispatch_quota(c, quota_snapshot):
 
 
 def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session_dir, executable_id,
-                     command, item, repo_id, *, quota_snapshot, base_head=None,
-                     resume_parked=False, continue_merged=False):
+                     command, item, repo_id, *, quota_snapshot, base_head=None, **successor):
     path = w['path']
     intent = {'mode': 'create', 'slot': state.slot_key(path),
               'session_id': session_id, 'worktree': w['id']}
@@ -1068,8 +1121,12 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
         request['base_head'] = base_head
     # Reserve once against fresh native inventory; never wait using an old sample.
     with state.lock(c, 'lane-admission', track_holder=False):
-        folds = _lane_admission(c, ref, path, selected=path, writer=log, resume_parked=resume_parked,
-                                continue_merged=continue_merged)
+        folds = _lane_admission(c, ref, path, selected=path, writer=log, **successor)
+        if successor.get('resume_error_ended') is not None:
+            error = folds[path].released_error
+            request['error_resume'] = {
+                key: error[key] for key in ('launch_id', 'resume_note', 'session_id', 'session_digest')
+            }
         _veto_unowned_panes(inventory, folds)
         _require_fresh_dispatch_quota(c, quota_snapshot)
         reserved = log.append('reserve', {'launch_id': nonce, 'ref': ref, 'session_id': session_id,
@@ -1095,14 +1152,23 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
 
 
 def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False,
-           continue_merged=False, _locked=False, _keep_uncommitted=False, _replacement_omp=None):
+           continue_merged=False, resume_error_ended=None, _locked=False, _keep_uncommitted=False,
+           _replacement_omp=None):
     if not re.fullmatch(r'[A-Z]+-\d+', ref):
         raise ValueError('expected uppercase Pad reference, e.g. TASK-123')
     if _keep_uncommitted and not _locked:
         raise ValueError('keeping uncommitted work requires guarded same-task relaunch')
     logged = c.get('lane_log') == 'log'
-    if resume_parked or continue_merged:
-        flag = '--resume-parked' if resume_parked else '--continue-merged'
+    flags = [name for name, enabled in (
+        ('--resume-parked', resume_parked), ('--continue-merged', continue_merged),
+        ('--resume-error-ended', resume_error_ended is not None),
+    ) if enabled]
+    if len(flags) > 1:
+        raise ValueError('launch successor modes are mutually exclusive')
+    successor = dict(resume_parked=resume_parked, continue_merged=continue_merged,
+                     resume_error_ended=resume_error_ended)
+    if flags:
+        flag = flags[0]
         if not logged or not slot:
             raise ValueError(f'{flag} requires log mode and an explicit --slot')
         hooks = [name for name in ('before_launch', 'after_launch') if c['hooks'].get(name)]
@@ -1137,10 +1203,11 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False,
                 lease.enter_context(state.slot_lock(c, slot, wait_seconds=15, operation='launch'))
             if pending := snapshot.pending_dispatches(c).get(slot):
                 raise ValueError('launch withheld: ' + snapshot.dispatch_reason(slot, pending))
-        park = merged = None
+        park = merged = error = None
         if logged:
-            folds = _initial_lane_admission(c, ref, slot, resume_parked=resume_parked,
-                                            continue_merged=continue_merged)
+            folds = _initial_lane_admission(c, ref, slot, **successor)
+            if resume_error_ended is not None:
+                error = folds[slot].released_error
             if resume_parked:
                 park = folds[slot].released_completion
             if continue_merged:
@@ -1176,6 +1243,12 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False,
             if merged['repo_id'] != repo_id:
                 raise ValueError('launch withheld: GitHub repository ID differs from the retired merge')
             _check_merged_item(c, merged, item)
+        if error is not None:
+            if (error['repo'] != c['repo'] or error['repo_id'] != repo_id
+                    or error['attestation']['run'] != c['coordinator']['run']
+                    or error['worktree'] != _exact_tree(inventory, chosen)['id']):
+                raise ValueError('launch withheld: repository, Run or worktree differs from the ERROR-ENDED launch')
+            _check_error_resume_item(c, error, item)
         if not logged:
             pad_identity = legacy_pad.capture(c, item)
         existing = chosen is not None and Path(chosen).is_dir()
@@ -1248,9 +1321,15 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False,
         abandoned = (folds[w['path']].evidence or {}).get('abandoned_unpublished') if logged else None
         if abandoned and (abandoned['ref'] != ref or abandoned['repo_id'] != repo_id):
             abandoned = None
-        branch, (untracked_files, untracked_count), piece_repo_id, base_head = _prepare_branch(
-            c, ref, item, w['path'], keep_uncommitted=_keep_uncommitted,
-            resume_branch=park['branch'] if park is not None else None, merged_piece=merged, abandoned=abandoned)
+        if error is not None:
+            env = _ordinary_git_env()
+            _check_branch_git_context(w['path'], env, switching=False)
+            branch, (untracked_files, untracked_count) = error['branch'], _untracked(w['path'], env=env)
+            piece_repo_id, base_head = repo_id, error['base_head']
+        else:
+            branch, (untracked_files, untracked_count), piece_repo_id, base_head = _prepare_branch(
+                c, ref, item, w['path'], keep_uncommitted=_keep_uncommitted,
+                resume_branch=park['branch'] if park is not None else None, merged_piece=merged, abandoned=abandoned)
         if park is not None and park.get('repo_id') == repo_id:
             base_head = park['base_head']  # A resumed task tip can contain prior WIP.
         tracked_files = _tracked(w['path']) if _keep_uncommitted else []
@@ -1290,6 +1369,9 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False,
             _check_parked_item(park, item)
         if merged is not None:
             _check_merged_item(c, merged, item)
+        if error is not None:
+            _check_error_resume_item(c, error, item)
+            _check_error_resume_note(c, error)
         if not logged and legacy_pad.capture(c, item) != pad_identity:
             raise ValueError('launch withheld: Pad workspace or item changed during preparation')
         b = c['builder']
@@ -1502,7 +1584,9 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         # A log-mode create replaces the PTY's original shell. Legacy reuse
         # still runs in a subshell so the operator gets their shell back.
         command = cwd + (clean_exec if logged else f'({clean_exec})')
-        if piece_repo_id is None or merged is not None:
+        if error is not None:
+            _check_error_resume_checkout(c, w['path'], error)
+        elif piece_repo_id is None or merged is not None:
             # Checkout can run a successful hook that leaves tracked edits.
             _check_prepared_ordinary_checkout(w['path'], branch, keep_uncommitted=_keep_uncommitted)
         if logged:
@@ -1514,8 +1598,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                 raise ValueError('slot worktree identity changed during preparation; launch withheld')
             outcome = _dispatch_logged(c, log, w, native, ref, nonce, session_id, argv,
                                        session_dir, executable_id, command, item, repo_id,
-                                       quota_snapshot=fresh, base_head=base_head, resume_parked=resume_parked,
-                                       continue_merged=continue_merged)
+                                       quota_snapshot=fresh, base_head=base_head, **successor)
             orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status',
                  'in-progress', '--comment', ref + ': fresh pinned builder launched')
             if c['hooks'].get('after_launch'):

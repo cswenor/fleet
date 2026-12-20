@@ -135,8 +135,9 @@ with `retire --abandon-unpublished --evidence TEXT`. Run-bound Main only; the Pa
 #### Disposable builder stopped with an error
 
 [Error-ended retirement](../../.omp/skills/fleet/references/retirement-and-recovery.md#disposable-builder-stopped-with-an-error)
-requires Run-bound Main. Fleet checks a non-placeholder `Next-Action` and one
-`MESSAGE_ID: disposition` line per outstanding steer; Main owns the note's meaning.
+requires Run-bound Main, a concrete Pad action and explicit steering custody.
+Use its `launch --resume-error-ended LAUNCH_ID` procedure only for verified
+provider outages. Ordinary launch cannot adopt the published task branch.
 
 #### Unbound legacy investigation
 
