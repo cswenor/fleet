@@ -339,6 +339,8 @@ def load(path, *, require_orca=True):
     if escalation_run is not None and (not isinstance(escalation_run, str)
                                        or not re.fullmatch(r'run_[A-Za-z0-9_-]+', escalation_run)):
         raise ValueError('coordinator.escalation_run must be a Run ID or null')
+    if escalation_run == coordinator['run']:
+        raise ValueError('coordinator.escalation_run must differ from coordinator.run')
     escalate_after = coordinator.setdefault('escalate_after_seconds', 1800)
     if type(escalate_after) is not int or escalate_after < 1:
         raise ValueError('coordinator.escalate_after_seconds must be a positive integer')
