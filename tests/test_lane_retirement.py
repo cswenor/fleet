@@ -482,6 +482,9 @@ class LaneRetirementTests(unittest.TestCase):
 
     def test_abandon_recovers_lost_pad_and_exit_replies_without_replaying(self):
         self.unpublished_checkout()
+        name, attempt = lane_threads._read_attempt(self.c, self.fold())
+        attempt['steering'] = {'hold': {'status': 'sent', 'message_id': 'msg_hold'}}
+        state.write(self.c, name, attempt)
         write = self.pad_write.side_effect
 
         def lost_reply(*args):
@@ -496,13 +499,17 @@ class LaneRetirementTests(unittest.TestCase):
         self.abandon_cli(error='idle composer not proven')
         self.assertEqual(self.fold().phase, 'STARTED')
         self.assertEqual(self.actions, [])
+        _, attempt = lane_threads._read_attempt(self.c, self.fold())
+        lane_threads._check(attempt, lambda: state.write(self.c, name, attempt), 'hold')
         self.idle.side_effect = None
         self.sent = CommandError('lost exit reply')
         self.abandon_cli(error='exit delivery unknown')
         self.abandon_cli(error='RETIRING')
         self.assertEqual(self.reconcile(6)['outcome'], 'ABANDONED-UNPUBLISHED')
         self.assertEqual(self.reconcile(7)['outcome'], 'ABANDONED-UNPUBLISHED')
-        self.assertEqual(self.fold().phase, 'FREE')
+        lane = self.fold()
+        self.assertEqual(lane.phase, 'FREE')
+        self.assertEqual(lane.evidence['abandoned_unpublished']['outstanding_steering'], [])
         self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
         self.pad_write.assert_called_once()
 

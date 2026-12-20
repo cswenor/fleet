@@ -749,6 +749,12 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         # An overlapping launch in a linked lane can advance origin's tracking
         # refs. Inspect and check out the same commit, not a series of ref reads.
         commit = git('rev-parse', '--verify', destination + '^{commit}', require_silent_stderr=True).strip()
+        if abandoned is not None and local_exists and commit != origin_main:
+            # Admission can fail after checkout. Preserve the prepared branch
+            # if main advanced before the next attempt.
+            suffix += 1
+            branch = f'{base}-{suffix}'
+            continue
         if logged and (local_exists or abandoned is not None):
             _require_unused_task_tip(branch, commit, origin_main)
         target_tree = git('ls-tree', '-r', '-t', '-z', '--full-tree', commit, text=False)

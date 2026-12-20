@@ -3424,6 +3424,20 @@ class BranchPreparationTests(unittest.TestCase):
             self.assertEqual(self.git('rev-parse', abandoned['branch']).strip(), self.base)
             self.assertEqual(untracked.read_text(), 'keep')
 
+        self.git('switch', 'main')
+        self.commit()
+        self.git('push', 'origin', 'main')
+        advanced = self.git('rev-parse', 'HEAD').strip()
+        self.git('switch', branch)
+        successor, _, _, base = launcher._prepare_branch(
+            self.c, 'TASK-123', {'title': 'Fix branch'}, str(self.slot), abandoned=abandoned,
+        )
+        self.assertNotEqual(successor, branch)
+        self.assertEqual((self.git('rev-parse', 'HEAD').strip(), base), (advanced, advanced))
+        self.assertEqual(self.git('rev-parse', branch).strip(), main)
+        self.assertEqual(self.git('rev-parse', abandoned['branch']).strip(), self.base)
+        self.assertEqual(untracked.read_text(), 'keep')
+
     def test_retry_reuses_unused_prepared_branch(self):
         self.git('branch', 'task-123-fix-branch')
         self.assertEqual(self.prepare(), 'task-123-fix-branch')

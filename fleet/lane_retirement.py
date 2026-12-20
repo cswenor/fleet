@@ -322,8 +322,8 @@ def _abandon(c, lane, slot, attestation):
     body = (f'Pad-Ref: {lane.ref}\nFleet Main authorized abandonment of unpublished launch {lane.launch_id} '
             f'under an owner hold (exit still subject to guarded retirement).\n'
             f'Branch: {branch}\nHEAD: {head}\nMain evidence: {attestation["evidence"]}')
-    if outstanding:
-        body += '\nSteering superseded by the hold: ' + ', '.join(outstanding)
+    # Steering may be acknowledged while Main waits for idle. Keep that
+    # mutable evidence in the final intent, not the replayable Pad comment.
     receipt = attempt.get('abandon_note')
     if receipt is None:
         receipt = attempt['abandon_note'] = {'body': body}
