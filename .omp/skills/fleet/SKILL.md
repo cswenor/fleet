@@ -56,19 +56,19 @@ with mode `0600` and shares the path. Never paste secrets into mail.
 Follow the [two-round stop](references/review-policy.md#review-rounds-and-escalation).
 If the pinned project policy explicitly delegates this decision to Main, use
 the [Main-only manual waiver](references/manual-publication.md#main-only-waiver).
- Otherwise, if the owner authorizes non-critical overrides and only non-critical
- findings still hold the PR, Main may send Hestia a `question` with subject
- `Override: OWNER/REPO#PR`, exact head, green non-review CI evidence, each
- finding to waive and its backlog ref. This is a request, not approval.
-+
-+Before sending, verify the live PR head. Do not send `Override:` while either
-+`codex-review` or `app-approval` is `queued` or `in_progress` on that head.
-+An initial `verdict.decision: ambiguous` is not a terminal verdict, even if
-+neither check is pending yet. Wait for automatic re-review on the exact head.
-+An ambiguous verdict is eligible only when the exact-head review says
-+“ambiguous after re-review; waiting for a human” (`waitingForHuman=true`),
-+neither check is pending, and the other override conditions still hold.
-+
+Otherwise, if the owner authorizes non-critical overrides and only non-critical
+findings still hold the PR, Main may send Hestia a `question` with subject
+`Override: OWNER/REPO#PR`, exact head, green non-review CI evidence, each
+finding to waive and its backlog ref. This is a request, not approval.
+
+Before sending, verify the live PR head. Do not send `Override:` while either
+`codex-review` or `app-approval` is `queued` or `in_progress` on that head.
+An initial `verdict.decision: ambiguous` is not a terminal verdict, even if
+neither check is pending yet. Wait for automatic re-review on the exact head.
+An ambiguous verdict is eligible only when the configured Review App’s review on that PR and head says
+“ambiguous after re-review; waiting for a human” (`waitingForHuman=true`),
+neither check is pending, and the other override conditions still hold.
+
 Hestia handles any authorized override and merges as owner; builders do not
 self-merge on it. After an observed merge, use ordinary `--pr` attribution
 for completion and retirement. Do not request an override for missing review
