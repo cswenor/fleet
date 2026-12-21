@@ -218,6 +218,10 @@ class Session:
             raise CollectionDeadlineExpired()
 
     def execute(self, argv, cwd, **options):
+        if self.c.get('_external_github_read'):
+            # Relative REST paths and GraphQL must not infer a host from the checkout.
+            env = options.get('env')
+            options['env'] = {**(os.environ if env is None else env), 'GH_HOST': 'github.com'}
         if self.deadline is None:
             return commands._execute(argv, cwd, **options)
         remaining = self.deadline - time.monotonic()

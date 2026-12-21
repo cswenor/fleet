@@ -36,7 +36,11 @@ def _permission_unknown(error, unavailable):
 
 def _pr_queue(c, number):
     owner, name = c['repo'].split('/')
-    query = 'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid mergeQueueEntry{id headCommit{oid}}}}}'
+    fields = 'id headCommit{oid}'
+    if c.get('_external_github_read'):
+        fields += ' position state'
+    query = ('query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)'
+             '{pullRequest(number:$number){headRefOid mergeQueueEntry{' + fields + '}}}}')
     data = gh(c, 'api', 'graphql', '-f', 'query=' + query,
               '-f', 'owner=' + owner, '-f', 'name=' + name, '-F', f'number={number}')
     if data.get('errors'):
@@ -403,6 +407,23 @@ def _pr_churn(p, reviews, comments):
             **({'divergence': divergence} if divergence is not None else {})}
 
 
+def external_repo(c, repo):
+    """Normalize an explicit GitHub.com target; the configured slug keeps its identity."""
+    if (not isinstance(repo, str) or not re.fullmatch(r'[A-Za-z0-9-]+/[A-Za-z0-9_.-]+', repo)
+            or repo.split('/')[1] in ('.', '..')):
+        raise ValueError('expected GitHub repository as OWNER/REPO')
+    if repo.casefold() == c['repo'].casefold():
+        return c['repo']
+    return repo.lower()
+
+
+def require_named_repo_id(metadata, repo):
+    repo_id = github_com_repo_id(metadata)
+    if not repo_id or str(metadata.get('full_name', '')).casefold() != repo.casefold():
+        raise CommandError('GitHub repository ID unavailable or repository name changed')
+    return repo_id
+
+
 def github_com_repo_id(metadata):
     # Stock gh can also collect from an Enterprise host; its numeric IDs
     # are not comparable with github.com's.
@@ -543,7 +564,10 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False, expected_
             reviews = pages(c, f'repos/{repo}/pulls/{number}/reviews?per_page=100')
             churn = {'churn': _pr_churn(p, reviews, comments)}
             try:
-                _, queue_entry = _pr_queue(c, number)
+                queued_head, queue_entry = _pr_queue(c, number)
+                if c.get('_external_github_read') and queued_head != sha:
+                    queue_entry = None
+                    raise ValueError('GitHub PR head changed during queue lookup')
             except (CommandError, ValueError, KeyError, TypeError) as error:
                 unavailable.append(f'PR #{number} merge queue unavailable: {error}')
                 queue_unknown = True
@@ -597,9 +621,10 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False, expected_
                     for page in run_pages for r in page['workflow_runs']
                     if _recent(r.get('created_at'), cutoff)]
             if pr_number is not None:
+                scope = {'cache_repo_id': repo_id} if c.get('_external_github_read') else {}
                 runs = groups.resolve(c, runs, pr_number=pr_number, queued_heads={
                     (p['merge_queue_entry'].get('headCommit') or {}).get('oid')
-                    for p in result if p.get('merge_queue_entry')})
+                    for p in result if p.get('merge_queue_entry')}, **scope)
         except CommandError as error:
             if not _permission_unknown(error, unavailable):
                 raise
@@ -613,8 +638,15 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False, expected_
             _pr_group_cache.pop(next(iter(_pr_group_cache)))
         _pr_group_cache[cache_key] = (signature, runs)
     if pr_number is not None:
+        progress = {}
+        if c.get('_external_github_read'):
+            pr = result[0]
+            entry = pr['merge_queue_entry']
+            entries = [{**entry, 'pullRequest': {'number': pr_number}}] if entry is not None else []
+            _queue_progress(c, entries, unavailable)
+            progress = {'merge_queue': entries, 'merge_queue_unknown': pr['merge_queue_unknown']}
         return {'prs': result, 'merge_group_runs': runs, 'unavailable': unavailable,
-                'merge_group_unknown': merge_group_unknown}
+                'merge_group_unknown': merge_group_unknown, **progress}
     repo_metadata, entries, queue_unknown = probe or _repository_queue(c, unavailable, metadata)
     default_branch = repo_metadata['default_branch']
     _queue_progress(c, entries, unavailable)

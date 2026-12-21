@@ -407,7 +407,8 @@ def _require_github_main(c, repo_id, destination):
                          'check lane origin and retry')
 
 
-def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_run, retired_pr_head=None):
+def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_run,
+                        retired_pr_head=None, external_piece=False):
     overrides = [key for key in run(['git', 'rev-parse', '--local-env-vars'], slot).split()
                  if key in os.environ]
     if overrides:
@@ -417,7 +418,8 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
         raise ValueError('next-piece Git worktree is not the configured lane')
     repo_id = candidates[0].get('main_repo_id')
     if (type(repo_id) is not int or repo_id < 1
-            or any(not proof.get('main_merge') or proof.get('main_repo_id') != repo_id for proof in candidates)):
+            or (not external_piece and any(not proof.get('main_merge') or proof.get('main_repo_id') != repo_id
+                                          for proof in candidates))):
         raise ValueError('launch withheld: next-piece plan lacks a main merge commit or a common repository ID')
     _check_launch_origin(c, slot)
     replacements = run(['git', 'for-each-ref', '--count=1', '--format=%(refname)', 'refs/replace/'], slot)
@@ -462,14 +464,15 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
                 raise ValueError('next-piece fallback requires non-shallow Git history; deepen the lane and retry')
         else:
             raise ValueError(unreachable)
-    else:
+    elif not external_piece:
         proof = candidates[0]
         try:
             run(['git', 'merge-base', '--is-ancestor', proof['main_merge'], destination],
                 slot, require_silent_stderr=True)
         except CommandError as exc:
             raise ValueError(unreachable) from exc
-    if retired_pr_head is not None:
+    if retired_pr_head is not None or external_piece:
+        # External publication does not prove that the configured lane's commits were published.
         outgoing = run(['git', 'rev-parse', 'HEAD'], slot).strip()
         if outgoing != retired_pr_head and not git_is_ancestor(outgoing, destination, slot):
             raise ValueError('launch withheld: current branch has unpushed work or is outside the verified main base')
@@ -653,11 +656,13 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         _check_branch_git_context(slot, env, switching=True)
         _require_ordinary_clean_tracked(slot, env)
         from .lane_completion import _continuation_merge
-        proof = _continuation_merge(c, merged_piece)
+        external = 'pr_repo_id' in merged_piece
+        proof = {'main_repo_id': merged_piece['repo_id']} if external else _continuation_merge(c, merged_piece)
         launch_id = merged_piece['launch_id']
         branch = f'{ref.lower()}-piece-{launch_id}'
         base = _prepare_next_piece(c, slot, current, {'id': launch_id}, branch, (proof,), dry_run=False,
-                                   retired_pr_head=merged_piece['head_sha'])
+                                   retired_pr_head=None if external else merged_piece['head_sha'],
+                                   external_piece=external)
         return branch, _untracked(slot, env=env), proof['main_repo_id'], base
     if resume_branch is not None and current != resume_branch:
         raise ValueError(f'launch withheld: PARK resume requires checked-out branch {resume_branch}; '

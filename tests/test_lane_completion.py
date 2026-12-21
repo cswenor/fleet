@@ -83,6 +83,47 @@ class LaneMergeProofTests(unittest.TestCase):
                     self.select()
                 self.github.assert_called_once()
 
+    def test_external_merge_uses_declared_branch_head_and_verified_repo_id(self):
+        root = 'https://api.github.com/repos/owner/consumer'
+        metadata = {'id': 200, 'url': root, 'full_name': 'Owner/Consumer'}
+        head = {'sha': self.sha, 'ref': 'task-12-consumer-work',
+                'repo': {'id': 200, 'full_name': 'Owner/Consumer'}}
+        base = {'repo': {'id': 200}}
+        pull = {**self.pull, 'base': base, 'head': head}
+
+        def select():
+            return lane_completion.select_external_merge(
+                self.config, self.lane, repo='Owner/Consumer', pr=42, branch=head['ref'], head=self.sha)
+
+        self.github.side_effect = [metadata, pull, self.commit]
+        proof = select()
+        self.assertEqual((proof['repo'], proof['pr_repo_id'], proof['pr'], proof['source_branch'], proof['head_sha']),
+                         ('owner/consumer', 200, 42, 'task-12-consumer-work', self.sha))
+        self.assertEqual([call.args[2] for call in self.github.call_args_list],
+                         [root, root + '/pulls/42', root + '/git/commits/' + self.sha])
+        self.github.reset_mock()
+        with self.assertRaisesRegex(ValueError, 'must start with task-12-'):
+            lane_completion.select_external_merge(
+                self.config, self.lane, repo='Owner/Consumer', pr=42,
+                branch='task-123-consumer-work', head=self.sha)
+        self.github.assert_not_called()
+
+        for repo, pr, commit, reason in (
+            ({**metadata, 'id': 100}, pull, self.commit, 'different repository ID'),
+            (metadata, {**pull, 'base': {'repo': {'id': 300}}}, self.commit, 'exact PR base'),
+            (metadata, {**pull, 'head': {**head, 'repo': {'id': 300, 'full_name': 'Owner/Consumer'}}},
+             self.commit, 'exact PR base'),
+            (metadata, {**pull, 'head': {**head, 'ref': 'wrong'}}, self.commit, 'source branch'),
+            (metadata, {**pull, 'head': {**head, 'sha': '3' * 40}}, self.commit, 'final head SHA'),
+            (metadata, {**pull, 'merged_at': self.date(59)}, self.commit, 'PR merged less than'),
+            (metadata, {**pull, 'merged_at': None}, self.commit, 'PR evidence unavailable'),
+            (metadata, pull, {**self.commit, 'committer': {'date': self.date(59)}}, 'head committed less than'),
+        ):
+            with self.subTest(reason=reason):
+                self.github.side_effect = [repo, pr, commit]
+                with self.assertRaisesRegex(ValueError, reason):
+                    select()
+
     def test_attestation_requires_post_launch_merge_in_same_repository(self):
         self.pull['head']['ref'] = 'replacement'
         for offset in (-1, 0):

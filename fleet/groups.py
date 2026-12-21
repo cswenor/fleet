@@ -44,9 +44,10 @@ def newer_group(candidate, older):
                 candidate['head_sha'] != older['head_sha'] and newer(candidate, older))
 
 
-def resolve(c, runs, pr_number=None, *, queued_heads=()):
+def resolve(c, runs, pr_number=None, *, queued_heads=(), cache_repo_id=None):
     """Resolve failures, queued heads, and bounded successors in one memoized pass."""
-    cache = state.read(c, 'group-members', {})
+    cache_name = 'group-members' if cache_repo_id is None else f'group-members-{cache_repo_id}'
+    cache = state.read(c, cache_name, {})
     memo = {}
 
     def resolve_run(r):
@@ -115,5 +116,5 @@ def resolve(c, runs, pr_number=None, *, queued_heads=()):
         if r.get('head_sha') in memo:
             r.update(memo[r['head_sha']])
     # Cache only proven immutable commit membership, never a transient lookup failure.
-    state.write(c, 'group-members', dict(list(cache.items())[-1024:]))
+    state.write(c, cache_name, dict(list(cache.items())[-1024:]))
     return runs

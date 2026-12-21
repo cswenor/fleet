@@ -9,7 +9,7 @@ import sys
 from datetime import datetime, timezone
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 from fleet import commands, critical_path, github_api, github_auth, github_usage, snapshot, state, watcher
 from fleet.review_bot_api import APIError, GitHub
@@ -73,6 +73,59 @@ class ReadAuthTests(unittest.TestCase):
         self.assertEqual(self.issued, 4)
         self.assertEqual(self.client.request.call_args.args[2], expected)
         self.scope.request.assert_any_call('DELETE', '/installation/token')
+
+    def allow_consumer(self):
+        self.c['github']['read_auth']['external_repos'] = ['owner/consumer']
+        self.repositories['total_count'] = 2
+        self.repositories['repositories'].append({'id': 5678, 'full_name': 'Owner/Consumer'})
+
+    def test_project_and_external_watches_use_same_installation_with_scoped_tokens(self):
+        self.allow_consumer()
+        reads = []
+
+        def execute(argv, cwd, *, env, github_identity):
+            self.assertEqual(github_identity, 'app_installation:42')
+            slug = 'owner/consumer' if 'owner/consumer' in argv[5] else 'owner/repo'
+            repo_id = 5678 if slug == 'owner/consumer' else 1234
+            url = f'https://api.github.com/repos/{slug}'
+            meta = {'id': repo_id, 'full_name': slug, 'url': url}
+            pr = {'number': 7, 'title': 'Done', 'html_url': f'https://github.com/{slug}/pull/7',
+                  'head': {'sha': 'sha', 'ref': 'feature', 'repo': meta}, 'base': {'repo': meta},
+                  'state': 'closed', 'created_at': '2026-01-01T00:00:00Z',
+                  'merged_at': '2026-01-02T00:00:00Z', 'closed_at': '2026-01-02T00:00:00Z',
+                  'updated_at': '2026-01-02T00:00:00Z'}
+            reads.append((slug, env['GH_TOKEN']))
+            body = ({'workflow_runs': []} if '/actions/runs?' in argv[5]
+                    else pr if '/pulls/' in argv[5] else meta)
+            return subprocess.CompletedProcess(argv, 0, 'HTTP/2 200\n\n' + json.dumps(body), '')
+
+        with patch.object(commands, '_execute', side_effect=execute):
+            self.assertEqual(watcher.watch(self.c, 7, timeout=0)['event'], 'merged')
+            self.assertEqual(watcher.watch(self.c, 7, repo='owner/consumer', timeout=0)['event'], 'merged')
+        self.assertEqual(set(reads), {('owner/repo', 'ghs_app_2'), ('owner/consumer', 'ghs_app_4')})
+        self.assertEqual([call.args[2] for call in self.client.request.call_args_list if call.args[0] == 'POST'],
+                         [{}, {'repository_ids': [1234], 'permissions': github_auth.READ_PERMISSIONS},
+                          {}, {'repository_ids': [5678], 'permissions': github_auth.READ_PERMISSIONS}])
+
+    def test_external_watch_refuses_unlisted_wrong_installation_and_mismatched_scope(self):
+        self.allow_consumer()
+        with patch.object(commands, '_execute') as gh:
+            result = watcher.watch(self.c, 7, repo='owner/other', timeout=2)
+            self.assertEqual(result['reason'], 'repo_identity_unavailable')
+            self.client.request.assert_not_called()
+            self.installation['id'] = 99
+            result = watcher.watch(self.c, 7, repo='owner/consumer', timeout=2)
+            self.assertEqual(result['reason'], 'repo_identity_unavailable')
+            self.assertEqual(self.issued, 0)
+            self.installation['id'] = 42
+            self.repositories['repositories'][0] = {'id': 1234, 'full_name': 'owner/unexpected'}
+            result = watcher.watch(self.c, 7, repo='owner/consumer', timeout=2)
+            self.assertEqual(result['reason'], 'repo_identity_unavailable')
+            minted = [call.args[2] for call in self.client.request.call_args_list if call.args[0] == 'POST']
+            self.assertTrue(minted)
+            self.assertEqual(set(map(len, minted)), {0})
+            self.scope.request.assert_any_call('DELETE', '/installation/token', timeout=ANY)
+        gh.assert_not_called()
 
     def test_unresolved_repo_id_does_not_mint_read_token(self):
         rows = self.repositories['repositories']

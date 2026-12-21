@@ -163,6 +163,41 @@ class LaneThreadTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'different body'):
             self.thread('result', body='do not replace')
 
+    def test_external_merge_settlement_drives_same_ref_ready_and_retirement(self):
+        self.thread('open')
+        url = 'https://api.github.com/repos/owner/consumer'
+        head = 'a' * 40
+        date = datetime.fromtimestamp(self.lane.accepted_at + 65, timezone.utc).isoformat()
+        repo = {'id': 456, 'full_name': 'Owner/Consumer', 'url': url}
+        pull = {'number': 42, 'merged_at': date, 'base': {'repo': repo},
+                'head': {'ref': 'task-1-external', 'repo': repo, 'sha': head}}
+        flags = ('thread', 'result', 'TASK-1', '--body', 'Merged and verified',
+                 '--repo', 'Owner/Consumer', '--pr', '42', '--branch', 'task-1-external', '--head', head)
+        with patch.object(lane_completion, 'gh', side_effect=[
+                repo, pull, {'sha': head, 'committer': {'date': date}}]) as github:
+            self.invoke_cli(*flags[:-2], error='together')
+            self.pad.side_effect = OSError('Pad unavailable')
+            self.invoke_cli(*flags, error='Pad unavailable')
+            self.pad.side_effect = None
+            self.invoke_cli(*flags[:-1], 'b' * 40, error='different external merge')
+            result = self.invoke_cli(*flags)
+            self.assertIn('https://github.com/owner/consumer/pull/42', self.pad.call_args.args[2])
+            self.invoke_cli('thread', 'ready', 'TASK-1', '--pr', '43', error='canonical external merge')
+            ready = self.invoke_cli('thread', 'ready', 'TASK-1')
+            retired = lane_retirement._completion(self.c, self.lane, None, match_ready_pr=True)
+
+        proof = result['external_merge']
+        self.assertEqual(github.call_count, 3)
+        self.assertEqual(ready['completion'], {**proof, 'handoff': 'merged-next'})
+        self.assertEqual(retired['repo_id'], 123)
+        self.assertEqual(retired['pr_repo_id'], 456)
+        self.assertIn('https://github.com/owner/consumer/pull/42', ready['body'])
+        self.assertEqual([msg['--type'] for msg in self.delivered], ['status', 'question'])
+        self.handoff.assert_called_once_with(self.c, self.lane, next_ref='TASK-1',
+                                             boundary=proof['merged_at'])
+        self.merge.assert_not_called()
+        self.investigation.assert_not_called()
+
     def test_investigation_ready_and_needs_next_share_a_single_question(self):
         result = self.settle()
         ready = self.thread('ready', 'TASK-2')

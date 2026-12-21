@@ -611,9 +611,12 @@ existing Builder App format: `BUILDER_GITHUB_APP_ID`,
 `BUILDER_GITHUB_APP_CLIENT_ID`, `BUILDER_GITHUB_APP_PRIVATE_KEY_B64`.
 An existing `review_bot.apps.builder.env_file` and installation ID can be reused
 by naming them here; no automatic credential discovery or App creation occurs.
-The installation must be active, selected-repository, and cover **only** this
-project repository. Fleet verifies that scope with a temporary unrestricted token
-and revokes it, then mints a token restricted to the verified repository ID
+The installation must be active and select exactly the project repository plus
+any entries in `github.read_auth.external_repos` (optional, at most 99 distinct
+GitHub.com `OWNER/REPO` slugs, within the same installation). This setting
+does not change review-bot App scope. Fleet verifies the installation scope
+with a temporary unrestricted probe token and revokes it, then mints a token
+restricted to the requested repository's verified ID
 and the exact read permission set:
 `metadata`, `contents`, `pull_requests`, `issues`, `checks`, `statuses`, `actions`,
 and `merge_queues`, all `read`. Every grant is verified before any collection;
@@ -685,8 +688,10 @@ older failure with unresolved newer candidates is deferred. Queue position,
 state and synthetic-head check/job progress still wake the watch; merged/closed
 and proven group failure/ejection remain observable without extra GitHub reads.
 
-With no App configured, the ID lookup uses stock `gh`; only the supervisor
-supplies PR evidence. If a configured App cannot establish the repository ID,
+For the configured repo, with no App the ID lookup uses stock `gh` and only
+the supervisor supplies PR evidence. To watch a different GitHub.com repo, use
+[`watch-pr N --repo OWNER/REPO`](docs/main/github-watch.md#watch-a-pr-in-another-repository);
+that watch reads the target directly. If a configured App cannot establish the repository ID,
 the watch fails closed without switching to stock credentials. After three missed cycles
 plus 15 seconds, or the requested watch timeout while still waiting, it returns
 `snapshot_unavailable` (exit 6). Missing/malformed snapshots get a bounded wait

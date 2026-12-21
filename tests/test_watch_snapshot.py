@@ -45,6 +45,44 @@ class SharedSnapshotTests(unittest.TestCase):
         self.assertTrue(debug['snapshot_budget']['blocked'])
         self.metadata.assert_called_once_with(self.c, 'api', 'https://api.github.com/repos/owner/repo')
 
+    def test_external_stock_watch_ignores_same_number_project_snapshot(self):
+        state.write(self.c, 'snapshot', dict(self.saved, github=history(pull(state='closed'))))
+        self.metadata.return_value = {'id': 5678, 'full_name': 'another/Consumer',
+                                      'url': 'https://api.github.com/repos/another/Consumer'}
+        target = {**self.c, 'repo': 'another/consumer', '_external_github_read': True,
+                  '_github_project_repo': 'owner/repo'}
+        with patch.dict(os.environ, GH_HOST='github.com'), \
+                patch.object(watcher.snapshot, 'shared', side_effect=AssertionError('project snapshot')), \
+                patch.object(watcher.github, 'collect', return_value=history(pull(state='merged'))) as collect:
+            result = watcher.watch(self.c, 7, repo='Another/Consumer', timeout=0, terminal='builder')
+        self.assertEqual(result['event'], 'merged')
+        self.metadata.assert_called_once_with(target, 'api', 'https://api.github.com/repos/another/consumer')
+        collect.assert_called_once_with(target, 7, expected_repo_id=5678, include_carrier=False)
+
+    def test_external_watch_refuses_renamed_metadata_before_collecting(self):
+        self.metadata.return_value = {'id': 1234, 'full_name': 'owner/renamed',
+                                      'url': 'https://api.github.com/repos/owner/renamed'}
+        with patch.dict(os.environ, GH_HOST='github.com'), \
+                patch.object(watcher.github, 'collect') as collect:
+            with self.assertRaisesRegex(CommandError, 'repository name changed'):
+                watcher.watch(self.c, 7, repo='owner/old-repo')
+        collect.assert_not_called()
+
+    def test_external_watch_pins_gh_host_and_refuses_wrong_pr_base_id(self):
+        self.c['root'] = self.c['_state']
+
+        def execute(argv, cwd, *, env):
+            self.assertEqual(env['GH_HOST'], 'github.com')
+            body = ({'id': 5678, 'full_name': 'another/consumer',
+                     'url': 'https://api.github.com/repos/another/consumer'}
+                    if argv[5].endswith('/consumer') else {'base': {'repo': {'id': 1234}}})
+            return subprocess.CompletedProcess(argv, 0, 'HTTP/2 200\n\n' + json.dumps(body), '')
+
+        with patch.dict(os.environ, GH_HOST='api.github.com'), \
+                patch.object(watcher, 'gh', gh), patch('fleet.commands._execute', side_effect=execute):
+            with self.assertRaisesRegex(CommandError, 'PR repository ID changed'):
+                watcher.watch(self.c, 7, repo='another/consumer', timeout=0)
+
     def test_reused_slug_and_legacy_snapshot_recollect_instead_of_reporting_merged(self):
         old = history(pull(state='merged'))
         with patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'app_installation'})), \

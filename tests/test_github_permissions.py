@@ -50,6 +50,40 @@ class PermissionTests(unittest.TestCase):
             return [[]]
         raise AssertionError(endpoint)
 
+    def test_external_direct_queue_observations_report_position_and_synthetic_jobs(self):
+        entry = {'id': 'q', 'state': 'QUEUED', 'position': 2, 'headCommit': {'oid': 'group'}}
+        job = {'id': 10, 'status': 'queued'}
+
+        def response(c, *args):
+            endpoint = args[-1]
+            if args[1] == 'graphql':
+                query = next(a for a in args if a.startswith('query='))
+                self.assertIn(' position state', query)
+                return {'data': {'repository': {'pullRequest': {
+                    'headRefOid': 'sha', 'mergeQueueEntry': dict(entry)}}}}
+            if 'head_sha=group' in endpoint:
+                return [{'workflow_runs': [{'id': 9, 'head_sha': 'group', 'status': 'in_progress',
+                                           'conclusion': None}]}]
+            if '/actions/runs/9/jobs?' in endpoint:
+                return [{'jobs': [job]}]
+            if '/actions/runs?' in endpoint:
+                data = {'workflow_runs': []}
+                return [data] if '--slurp' in args else data
+            return self.response(c, *args)
+
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        c = {'repo': 'owner/repo', '_external_github_read': True, '_state': directory}
+        with patch.object(github, 'gh', side_effect=response):
+            before = github.collect(c, 7, expected_repo_id=1234)
+            entry['position'] = 1
+            job['status'] = 'in_progress'
+            after = github.collect(c, 7, expected_repo_id=1234)
+        event, = watcher._queue_events(before, after, 7)
+        self.assertIn('merge_queue progress', event['subject'])
+        progress = json.loads(event['body'].split('\n', 1)[1])
+        self.assertEqual(progress['position'], 1)
+        self.assertEqual(progress['runs'][0]['jobs'][0]['status'], 'in_progress')
+
     def test_churn_uses_the_same_pr_reads_and_keeps_latest_valid_marker(self):
         manifest = b64encode(json.dumps([
             {'id': 'F22', 'severity': 'P2', 'status': 'resolved', 'path': 'F999', 'line': 1},

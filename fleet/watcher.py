@@ -33,6 +33,8 @@ def _initial_events(current, number):
 
 def _repo_id(c):
     metadata = gh(c, 'api', f'https://api.github.com/repos/{c["repo"]}')
+    if c.get('_external_github_read'):
+        return github.require_named_repo_id(metadata, c['repo'])
     repo_id = metadata.get('id') if isinstance(metadata, dict) else None
     if type(repo_id) is not int or repo_id < 1:
         raise CommandError('GitHub repository ID unavailable')
@@ -173,7 +175,13 @@ def _queue_events(before, after, number):
              'branch': pr.get('branch'), 'body': pr.get('url', '') + '\n' + evidence}]
 
 
-def watch(c, number, timeout=14400, interval=60, terminal=None, include_seen=False):
+def watch(c, number, timeout=14400, interval=60, terminal=None, include_seen=False, *, repo=None):
+    if repo is not None:
+        repo = github.external_repo(c, repo)
+        if repo != c['repo']:
+            if os.environ.get('GH_HOST', 'github.com') not in ('github.com', 'api.github.com'):
+                raise ValueError('external watch-pr requires GitHub.com')
+            c = {**c, 'repo': repo, '_external_github_read': True, '_github_project_repo': c['repo']}
     deadline = time.monotonic() + timeout
     caller = os.environ.get('ORCA_TERMINAL_HANDLE') or terminal
     # Claim before usage accounting or GitHub I/O so a slow watch cannot reclaim ownership.
@@ -221,7 +229,8 @@ def _watch_repo(c, number, timeout, interval, caller, include_seen, owners, key,
             raise
         if timeout and time.monotonic() >= deadline:
             return expired
-        session.require_app = True
+        if not c.get('_external_github_read'):
+            session.require_app = True
         pr_state = _watch_state(c, number, repo_id)
         # Shared holders let successor invocations start without waiting for the
         # superseded process. The kernel drops coverage even after a hard exit.
@@ -249,19 +258,22 @@ def _watch(c, number, timeout, interval, caller, include_seen, pr_state, owners,
     delay = interval
     evidence_deadline = None
     waiting_snapshot = False
+    external = c.get('_external_github_read', False)
     while first or time.monotonic() < deadline:
         first = False
         if not _owns(owners, key, generation):
             return superseded
         started = dict(session.stats)
-        after, source, budget = _shared_snapshot(c, number, repo_id)
+        after, source, budget = ((None, 'external_repo', None) if external else
+                                 _shared_snapshot(c, number, repo_id))
         deferred = None
         unavailable = False
         waiting_snapshot = after is None
         direct = after is None
         if direct:
-            # App configuration can resolve to stock; require actual identity.
-            if session.auth.get('kind') == 'app_installation':
+            # Stock direct collection is permitted only for an explicit external target
+            # without a configured App. App errors never switch credential pools.
+            if external or session.auth.get('kind') == 'app_installation':
                 try:
                     session.check_deadline()
                     after = github.collect(c, number, expected_repo_id=repo_id, include_carrier=False)
@@ -278,7 +290,10 @@ def _watch(c, number, timeout, interval, caller, include_seen, pr_state, owners,
                         break
                     if error.code != 'app_read_unavailable':
                         raise
-            if waiting_snapshot:
+                    if external:
+                        source = 'repo_identity_unavailable'
+                        unavailable = True
+            if waiting_snapshot and not external:
                 _, info = snapshot.shared(c, repo_id=repo_id)
                 if evidence_deadline is None:
                     period = info.get('period_seconds', c.get('interval_seconds', 60))
@@ -292,7 +307,7 @@ def _watch(c, number, timeout, interval, caller, include_seen, pr_state, owners,
             print(json.dumps({'github_poll': {key: value - started.get(key, 0)
                                               for key, value in session.stats.items()},
                               'snapshot': source, 'snapshot_budget': budget,
-                              'snapshot_timing': snapshot.shared(c, repo_id=repo_id)[1],
+                              'snapshot_timing': None if external else snapshot.shared(c, repo_id=repo_id)[1],
                               'blocked_until': deferred or session.blocked_until}), file=sys.stderr, flush=True)
         # Serialize the ownership check and event/receipt commit with registration.
         # A replacement may have started while collect was in flight.

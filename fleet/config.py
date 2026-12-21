@@ -282,11 +282,20 @@ def load(path, *, require_orca=True):
             raise ValueError('github.gh must be an absolute path to the stock gh executable')
     if 'read_auth' in github:
         auth = github['read_auth']
-        if (not isinstance(auth, dict) or set(auth) != {'app_env_file', 'installation_id'}
-                or not isinstance(auth['app_env_file'], str)
+        if (not isinstance(auth, dict) or auth.keys() - {'app_env_file', 'installation_id', 'external_repos'}
+                or not isinstance(auth.get('app_env_file'), str)
                 or not Path(auth['app_env_file']).is_absolute()
-                or type(auth['installation_id']) is not int or auth['installation_id'] < 1):
+                or type(auth.get('installation_id')) is not int or auth['installation_id'] < 1):
             raise ValueError('github.read_auth requires an absolute app_env_file and positive installation_id')
+        if 'external_repos' in auth:
+            from .github import external_repo
+            repos = auth['external_repos']
+            if not isinstance(repos, list) or len(repos) > 99:
+                raise ValueError('github.read_auth.external_repos must list at most 99 GitHub repositories')
+            repos = [external_repo(c, repo) for repo in repos]
+            if c['repo'] in repos or len(set(repos)) != len(repos):
+                raise ValueError('github.read_auth.external_repos must list distinct repositories other than the project')
+            auth['external_repos'] = repos
     review = c.setdefault('review', {})
     if not isinstance(review, dict) or set(review) - {'accepted_verdicts'}:
         raise ValueError('review must map accepted_verdicts')

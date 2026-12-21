@@ -64,6 +64,22 @@ replace the full PR watcher with those or retired `pr-wait.sh` scripts. No model
 See the [stock omp/gh audit](../stock-omp-gh-audit.md) for what stock watches
 cover and why Fleet keeps the whole-PR watcher.
 
+### Watch a PR in another repository
+
+Keep the launch config and specify the GitHub.com repository explicitly:
+
+```sh
+fleet --config CONFIG watch-pr N --repo OWNER/REPO --timeout 540
+```
+
+Re-arm with the same `--repo`. The watch verifies the repository ID and reads
+directly, never from project snapshots. Events and exit codes are unchanged.
+Without an App it uses stock `gh`. With an App, list the target in
+`github.read_auth.external_repos`; the installation must select exactly the
+project plus that list. Each read token is repository-scoped. No App fallback.
+Watching does not attribute the PR or change publication policy.
+See [external merge settlement](../design/lane-event-log.md#external-merge-settlement).
+
 ### Review Bot PRs from a Fleet lane
 
 Only the [Main-approved log-mode bot procedure](launch-builders.md#review-bot-tasks-from-a-fleet-lane)
@@ -167,8 +183,8 @@ for a probe; its owning Main runs post-deployment installation-token acceptance.
 TASK-144: configure `github.read_auth.app_env_file` and `installation_id` to
 isolate supervisor/status/watch reads from the shared personal GitHub pool.
 Use the project's owned 0600 Builder App EnvironmentFile outside Git; an existing
-review-bot Builder receipt can be named explicitly. The installation must select
-only that project's repository. Fleet injects short-lived read-only tokens through
+review-bot Builder receipt can be named explicitly. The installation selects
+only the project by default. Fleet injects short-lived read-only tokens through
 the child environment, never cwd credential helpers, argv or persisted state.
 `status` shows App-installation versus stock identity and the last REST budget.
 App credential/mint/scope failures report sanitized stock fallback.

@@ -2,12 +2,13 @@
 
 from dataclasses import dataclass
 from math import isfinite
+import os
 import re
 from urllib.parse import urlencode
 
-from . import dispatcher
+from . import dispatcher, github_api
 from .commands import CommandError, gh, json_run, run
-from .github import github_com_repo_id
+from .github import external_repo, github_com_repo_id, require_named_repo_id
 from .lanelog import Snapshot
 from .restart import _has_handoff_action, _timestamp
 
@@ -71,6 +72,11 @@ def _pull(c, lane, pr, *, exact_branch, allow_closed=False):
             raise ValueError('merge proof could not verify the renamed repository ID') from exc
         if not recorded_id == configured_id == repo_id:
             raise ValueError('merge proof requires both repository names to resolve to the launch repository ID')
+    return _pull_at(c, lane, root, configured_repo, repo_id, pr,
+                    branch if exact_branch else None, allow_closed=allow_closed)
+
+
+def _pull_at(c, lane, root, repo, repo_id, pr, branch, *, allow_closed=False):
     try:
         pull = gh(c, 'api', f'{root}/pulls/{pr}')
         head = pull['head']
@@ -87,9 +93,9 @@ def _pull(c, lane, pr, *, exact_branch, allow_closed=False):
             merged_at = _timestamp(pull['merged_at']).timestamp()
     except (CommandError, KeyError, TypeError, AttributeError, ValueError) as exc:
         raise ValueError('merged GitHub PR evidence unavailable') from exc
-    if (number != pr or source_repo != configured_repo or source_id != repo_id or base_id != repo_id
-            or (exact_branch and source_branch != branch)):
-        requirement = ' and source branch' if exact_branch else ''
+    if (number != pr or source_repo != repo or source_id != repo_id or base_id != repo_id
+            or (branch is not None and source_branch != branch)):
+        requirement = ' and source branch' if branch is not None else ''
         raise ValueError('merge proof requires the exact PR base and source repository IDs' + requirement)
     if closed and closed_at <= lane.accepted_at:
         raise ValueError('PR must have closed after launch acceptance')
@@ -101,6 +107,10 @@ def select_merge(c, lane: Snapshot, *, pr: int, allow_closed=False):
     root, _, head_sha, merged_at = _pull(c, lane, pr, exact_branch=True, allow_closed=allow_closed)
     if merged_at is None:
         return None
+    return _merge_head(c, lane, root, pr, head_sha, merged_at)
+
+
+def _merge_head(c, lane, root, pr, head_sha, merged_at):
     cutoff = lane.accepted_at + _MARGIN
     if merged_at < cutoff:
         raise ValueError('PR merged less than 60 seconds after launch acceptance')
@@ -119,6 +129,41 @@ def select_merge(c, lane: Snapshot, *, pr: int, allow_closed=False):
         raise ValueError('final head committed less than 60 seconds after launch acceptance')
     return {'kind': 'merge', 'finished_ref': lane.ref, 'pr': pr, 'head_sha': head_sha,
             'merged_at': merged_at, 'committed_at': committed_at}
+
+
+def require_manual_external(c, lane):
+    if lane.request.get('auto_merge') or c.get('publication', {}).get('mode', 'manual') != 'manual':
+        raise ValueError('external merge attribution requires manual publication')
+
+
+def select_external_merge(c, lane, *, repo, pr, branch, head):
+    """Prove the declared external merge before storing it in this launch's canonical result."""
+    _require_started(lane)
+    require_manual_external(c, lane)
+    repo = external_repo(c, repo)
+    if repo == c['repo'] or repo == lane.request['repo'].casefold():
+        raise ValueError('external merge attribution requires a repository other than the launch repository')
+    if (type(pr) is not int or pr < 1 or not branch or any(ch.isspace() for ch in branch)
+            or not head or not _SHA.fullmatch(head)):
+        raise ValueError('external merge requires a positive PR number, exact branch and full head SHA')
+    prefix = f'{lane.ref.lower()}-'
+    if not branch.startswith(prefix):
+        raise ValueError(f'external merge source branch must start with {prefix}')
+    if os.environ.get('GH_HOST', 'github.com') not in ('github.com', 'api.github.com'):
+        raise ValueError('external merge attribution requires GitHub.com')
+    _require_clock(c)
+    target = {**c, 'repo': repo, '_external_github_read': True, '_github_project_repo': c['repo']}
+    root = f'https://api.github.com/repos/{repo}'
+    with github_api.Session(target) as session:
+        session.require_app = bool(target.get('github', {}).get('read_auth'))
+        repo_id = require_named_repo_id(gh(target, 'api', root), repo)
+        if repo_id == lane.request['repo_id']:
+            raise ValueError('external merge attribution requires a different repository ID than the launch')
+        _, source_branch, head_sha, merged_at = _pull_at(target, lane, root, repo, repo_id, pr, branch)
+        if head_sha != head:
+            raise ValueError('merged PR does not match the declared final head SHA')
+        proof = _merge_head(target, lane, root, pr, head_sha, merged_at)
+    return {**proof, 'repo': repo, 'pr_repo_id': repo_id, 'source_branch': source_branch}
 
 
 def _continuation_merge(c, release):
