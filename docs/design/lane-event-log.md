@@ -536,9 +536,11 @@ fleet --config CONFIG thread result TASK-N --body 'Outcome, review and CI receip
   --repo OWNER/REPO --pr N --branch SOURCE_BRANCH --head FULL_SHA
 ```
 
-Fleet checks the external repository ID against both PR repositories, the
-number, branch and head against GitHub, and the same 60-second post-launch
-margin for both the merge and final head commit. Fork PRs and `No-PR:` results
+The source branch must start with the lowercased primary Pad ref followed by
+`-` (for example `task-675-consumer-fix`); it need not match the lane branch.
+Fleet checks both PR repository IDs, number, exact branch and head against
+GitHub, with a 60-second post-launch margin for the merge and final head
+commit. Fork PRs and `No-PR:` results
 do not qualify. On a result retry, use the same body and flags. The result
 records the external URL, repository ID, branch and head on the task thread
 and Pad. The GitHub read uses the [explicit watch's auth policy](../main/github-watch.md#watch-a-pr-in-another-repository).

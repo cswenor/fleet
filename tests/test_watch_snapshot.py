@@ -49,7 +49,8 @@ class SharedSnapshotTests(unittest.TestCase):
         state.write(self.c, 'snapshot', dict(self.saved, github=history(pull(state='closed'))))
         self.metadata.return_value = {'id': 5678, 'full_name': 'another/Consumer',
                                       'url': 'https://api.github.com/repos/another/Consumer'}
-        target = {**self.c, 'repo': 'another/consumer', '_external_github_read': True}
+        target = {**self.c, 'repo': 'another/consumer', '_external_github_read': True,
+                  '_github_project_repo': 'owner/repo'}
         with patch.dict(os.environ, GH_HOST='github.com'), \
                 patch.object(watcher.snapshot, 'shared', side_effect=AssertionError('project snapshot')), \
                 patch.object(watcher.github, 'collect', return_value=history(pull(state='merged'))) as collect:

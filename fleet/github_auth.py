@@ -54,9 +54,13 @@ def resolve(c, *, deadline=None):
         _remaining(deadline)
         if os.environ.get('GH_HOST', 'github.com') not in ('github.com', 'api.github.com'):
             raise ValueError()
+        repo = c['repo'].casefold()
+        project_repo = c.get('_github_project_repo', c['repo']).casefold()
+        allowed = frozenset((project_repo, *(slug.casefold() for slug in auth.get('external_repos', ()))))
+        if repo not in allowed:
+            raise ValueError()
         values = read_environment(auth['app_env_file'])
-        external = c.get('_external_github_read', False)
-        key = (c['repo'].lower(), external, auth['installation_id'], auth['app_env_file'],
+        key = (repo, allowed, auth['installation_id'], auth['app_env_file'],
                hashlib.sha256(repr(sorted(values.items())).encode()).hexdigest())
         cached = _TOKENS.get(key)
         if cached and cached[1] > time.time() + 60:
@@ -86,23 +90,19 @@ def resolve(c, *, deadline=None):
                 raise MissingPermissions('read_auth App lacks ' + ', '.join(missing))
             token_path = f'/app/installations/{auth["installation_id"]}/access_tokens'
             identity = f'app_installation:{auth["installation_id"]}'
-            if external:
-                # The explicit read uses only this repository in the same installation.
-                scope = {'repositories': [c['repo'].split('/')[1]]}
-            else:
-                # Verify the project's usual single-repository installation using
-                # an unrestricted probe token, then immediately revoke that token.
-                issued = client.request('POST', token_path, {}, timeout=_remaining(deadline))
-                probe = GitHub(_token(issued), identity=identity)
-                try:
-                    from .review_bot_apps import verify_repository_scope
-                    repo_id = verify_repository_scope(probe, c['repo'], timeout=_remaining(deadline))
-                finally:
-                    _revoke(probe, deadline, debug=c.get('_github_debug'))
-                if type(repo_id) is not int or repo_id < 1:
-                    raise ValueError()
-                scope = {'repository_ids': [repo_id]}
-            issued = client.request('POST', token_path, {**scope, 'permissions': READ_PERMISSIONS},
+            # Verify all selected repositories with a short-lived probe that
+            # is revoked before a single-repository read credential is issued.
+            issued = client.request('POST', token_path, {}, timeout=_remaining(deadline))
+            probe = GitHub(_token(issued), identity=identity)
+            try:
+                from .review_bot_apps import verify_repository_scope
+                repo_id = verify_repository_scope(probe, repo, allowed=allowed, timeout=_remaining(deadline))
+            finally:
+                _revoke(probe, deadline, debug=c.get('_github_debug'))
+            if type(repo_id) is not int or repo_id < 1:
+                raise ValueError()
+            issued = client.request('POST', token_path,
+                                    {'repository_ids': [repo_id], 'permissions': READ_PERMISSIONS},
                                     timeout=_remaining(deadline))
             token = _token(issued)
             try:

@@ -72,13 +72,12 @@ Keep the launch config and specify the GitHub.com repository explicitly:
 fleet --config CONFIG watch-pr N --repo OWNER/REPO --timeout 540
 ```
 
-Keep re-arming it with the same `--repo`. The watch verifies the target repository
-ID and reads the PR directly; it never uses the launch project's snapshot.
-Check, review, queue and terminal events and exit codes are unchanged. Without a
-configured App it uses stock `gh` credentials; with an App it uses only the
-configured installation, with a read-only token scoped to the target repository.
-Missing App access does not fall back to stock. The explicit watch neither
-changes publication policy nor attributes the PR to the launch by itself.
+Re-arm with the same `--repo`. The watch verifies the repository ID and reads
+directly, never from project snapshots. Events and exit codes are unchanged.
+Without an App it uses stock `gh`. With an App, list the target in
+`github.read_auth.external_repos`; the installation must select exactly the
+project plus that list. Each read token is repository-scoped. No App fallback.
+Watching does not attribute the PR or change publication policy.
 See [external merge settlement](../design/lane-event-log.md#external-merge-settlement).
 
 ### Review Bot PRs from a Fleet lane
@@ -184,8 +183,8 @@ for a probe; its owning Main runs post-deployment installation-token acceptance.
 TASK-144: configure `github.read_auth.app_env_file` and `installation_id` to
 isolate supervisor/status/watch reads from the shared personal GitHub pool.
 Use the project's owned 0600 Builder App EnvironmentFile outside Git; an existing
-review-bot Builder receipt can be named explicitly. The installation must select
-only that project's repository. Fleet injects short-lived read-only tokens through
+review-bot Builder receipt can be named explicitly. The installation selects
+only the project by default. Fleet injects short-lived read-only tokens through
 the child environment, never cwd credential helpers, argv or persisted state.
 `status` shows App-installation versus stock identity and the last REST budget.
 App credential/mint/scope failures report sanitized stock fallback.

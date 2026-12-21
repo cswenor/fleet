@@ -86,21 +86,27 @@ class LaneMergeProofTests(unittest.TestCase):
     def test_external_merge_uses_declared_branch_head_and_verified_repo_id(self):
         root = 'https://api.github.com/repos/owner/consumer'
         metadata = {'id': 200, 'url': root, 'full_name': 'Owner/Consumer'}
-        head = {'sha': self.sha, 'ref': 'consumer-work',
+        head = {'sha': self.sha, 'ref': 'task-12-consumer-work',
                 'repo': {'id': 200, 'full_name': 'Owner/Consumer'}}
         base = {'repo': {'id': 200}}
         pull = {**self.pull, 'base': base, 'head': head}
 
         def select():
             return lane_completion.select_external_merge(
-                self.config, self.lane, repo='Owner/Consumer', pr=42, branch='consumer-work', head=self.sha)
+                self.config, self.lane, repo='Owner/Consumer', pr=42, branch=head['ref'], head=self.sha)
 
         self.github.side_effect = [metadata, pull, self.commit]
         proof = select()
         self.assertEqual((proof['repo'], proof['pr_repo_id'], proof['pr'], proof['source_branch'], proof['head_sha']),
-                         ('owner/consumer', 200, 42, 'consumer-work', self.sha))
+                         ('owner/consumer', 200, 42, 'task-12-consumer-work', self.sha))
         self.assertEqual([call.args[2] for call in self.github.call_args_list],
                          [root, root + '/pulls/42', root + '/git/commits/' + self.sha])
+        self.github.reset_mock()
+        with self.assertRaisesRegex(ValueError, 'must start with task-12-'):
+            lane_completion.select_external_merge(
+                self.config, self.lane, repo='Owner/Consumer', pr=42,
+                branch='task-123-consumer-work', head=self.sha)
+        self.github.assert_not_called()
 
         for repo, pr, commit, reason in (
             ({**metadata, 'id': 100}, pull, self.commit, 'different repository ID'),

@@ -170,9 +170,9 @@ class LaneThreadTests(unittest.TestCase):
         date = datetime.fromtimestamp(self.lane.accepted_at + 65, timezone.utc).isoformat()
         repo = {'id': 456, 'full_name': 'Owner/Consumer', 'url': url}
         pull = {'number': 42, 'merged_at': date, 'base': {'repo': repo},
-                'head': {'ref': 'external-task', 'repo': repo, 'sha': head}}
+                'head': {'ref': 'task-1-external', 'repo': repo, 'sha': head}}
         flags = ('thread', 'result', 'TASK-1', '--body', 'Merged and verified',
-                 '--repo', 'Owner/Consumer', '--pr', '42', '--branch', 'external-task', '--head', head)
+                 '--repo', 'Owner/Consumer', '--pr', '42', '--branch', 'task-1-external', '--head', head)
         with patch.object(lane_completion, 'gh', side_effect=[
                 repo, pull, {'sha': head, 'committer': {'date': date}}]) as github:
             self.invoke_cli(*flags[:-2], error='together')

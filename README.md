@@ -611,9 +611,12 @@ existing Builder App format: `BUILDER_GITHUB_APP_ID`,
 `BUILDER_GITHUB_APP_CLIENT_ID`, `BUILDER_GITHUB_APP_PRIVATE_KEY_B64`.
 An existing `review_bot.apps.builder.env_file` and installation ID can be reused
 by naming them here; no automatic credential discovery or App creation occurs.
-The installation must be active, selected-repository, and cover **only** this
-project repository. Fleet verifies that scope with a temporary unrestricted token
-and revokes it, then mints a token restricted to the verified repository ID
+The installation must be active and select exactly the project repository plus
+any entries in `github.read_auth.external_repos` (optional, at most 99 distinct
+GitHub.com `OWNER/REPO` slugs, within the same installation). This setting
+does not change review-bot App scope. Fleet verifies the installation scope
+with a temporary unrestricted probe token and revokes it, then mints a token
+restricted to the requested repository's verified ID
 and the exact read permission set:
 `metadata`, `contents`, `pull_requests`, `issues`, `checks`, `statuses`, `actions`,
 and `merge_queues`, all `read`. Every grant is verified before any collection;

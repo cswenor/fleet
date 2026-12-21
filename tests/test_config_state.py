@@ -25,18 +25,30 @@ class ConfigStateTests(unittest.TestCase):
         self.path = self.root / 'fleet.yml'
         self.enterContext(patch.dict(os.environ, {'XDG_STATE_HOME': str(self.state.parent)}))
 
-    def load(self, repo, mode='log', *, with_slot=True):
+    def load(self, repo, mode='log', *, with_slot=True, **settings):
         raw = {
             'version': 1, 'repo': repo, 'root': str(self.root),
             'orca_repo_id': 'repo', 'pad_workspace': 'workspace',
             'builder': {'model': 'provider/model', 'resolved_model': 'provider/model',
                         'rules_file': 'RULES.md', 'slots': [str(self.root)] if with_slot else []},
             'coordinator': {'run': 'run', 'terminal': 'main'},
+            **settings,
         }
         if mode is not None:
             raw['lane_log'] = mode
         self.path.write_text(yaml.safe_dump(raw))
         return config.load(self.path, require_orca=False)
+
+    def test_read_app_external_repositories_are_explicit_and_unambiguous(self):
+        auth = {'app_env_file': '/private/builder.env', 'installation_id': 42,
+                'external_repos': ['Owner/Consumer']}
+        c = self.load('Owner/Project', github={'read_auth': auth})
+        self.assertEqual(c['github']['read_auth']['external_repos'], ['owner/consumer'])
+        for repos in ('owner/consumer', [42], ['https://github.com/owner/consumer'],
+                      ['owner/CONSUMER', 'Owner/consumer'], ['owner/PROJECT'],
+                      [f'owner/repo-{i}' for i in range(100)]):
+            with self.subTest(repos=repos), self.assertRaisesRegex(ValueError, 'external_repos|OWNER/REPO'):
+                self.load('Owner/Project', github={'read_auth': {**auth, 'external_repos': repos}})
 
     def test_cli_malformed_project_yaml_reports_only_path_and_available_location(self):
         for case, document, location in (

@@ -186,16 +186,22 @@ def verify_installation(c, role, client):
     return installation['id']
 
 
-def verify_repository_scope(client, repo, *, timeout=None):
+def verify_repository_scope(client, repo, *, allowed=None, timeout=None):
+    expected = frozenset((repo.casefold(),)) if allowed is None else allowed
+    refusal = ('App installation must select ONLY this repository' if len(expected) == 1
+               else 'App installation repository scope does not match configuration')
     options = {} if timeout is None else {'timeout': timeout}
     repositories = client.request('GET', '/installation/repositories?per_page=100', **options)
     rows = repositories.get('repositories', []) if isinstance(repositories, dict) else []
-    if (not isinstance(repositories, dict) or repositories.get('total_count') != 1
-            or not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict)
-            or not isinstance(rows[0].get('full_name'), str)
-            or rows[0].get('full_name', '').lower() != repo.lower()):
-        raise ValueError('App installation must select ONLY this repository')
-    return rows[0].get('id')
+    if (not isinstance(repositories, dict) or repositories.get('total_count') != len(expected)
+            or not isinstance(rows, list) or len(rows) != len(expected)
+            or any(not isinstance(row, dict) or not isinstance(row.get('full_name'), str)
+                   for row in rows)):
+        raise ValueError(refusal)
+    ids = {row['full_name'].casefold(): row.get('id') for row in rows}
+    if ids.keys() != expected or repo.casefold() not in ids:
+        raise ValueError(refusal)
+    return ids[repo.casefold()]
 
 
 def _hold_label(github, root, name, *, create=False, reviewed_action=None):

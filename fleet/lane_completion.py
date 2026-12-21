@@ -146,10 +146,13 @@ def select_external_merge(c, lane, *, repo, pr, branch, head):
     if (type(pr) is not int or pr < 1 or not branch or any(ch.isspace() for ch in branch)
             or not head or not _SHA.fullmatch(head)):
         raise ValueError('external merge requires a positive PR number, exact branch and full head SHA')
+    prefix = f'{lane.ref.lower()}-'
+    if not branch.startswith(prefix):
+        raise ValueError(f'external merge source branch must start with {prefix}')
     if os.environ.get('GH_HOST', 'github.com') not in ('github.com', 'api.github.com'):
         raise ValueError('external merge attribution requires GitHub.com')
     _require_clock(c)
-    target = {**c, 'repo': repo, '_external_github_read': True}
+    target = {**c, 'repo': repo, '_external_github_read': True, '_github_project_repo': c['repo']}
     root = f'https://api.github.com/repos/{repo}'
     with github_api.Session(target) as session:
         session.require_app = bool(target.get('github', {}).get('read_auth'))

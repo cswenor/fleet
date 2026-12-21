@@ -108,7 +108,8 @@ interval_seconds: 60
 #   gh: /absolute/path/to/gh
 #   read_auth:
 #     app_env_file: /absolute/private/project-builder.env  # owned 0600, outside Git
-#     installation_id: 12345  # active installation selecting ONLY this repo
+#     installation_id: 12345  # active installation selecting exactly this repo plus external_repos
+#     external_repos: [OWNER/REPO]  # optional, default []; does not relax review-bot App scope
 # An explicit list requires a local verdict allowed by both the list and the pinned policy.
 # review:
 #   accepted_verdicts: [PASS, BASELINE-ONLY]
