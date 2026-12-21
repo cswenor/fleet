@@ -179,9 +179,7 @@ def watch(c, number, timeout=14400, interval=60, terminal=None, include_seen=Fal
     if repo is not None:
         repo = github.external_repo(c, repo)
         if repo != c['repo']:
-            if os.environ.get('GH_HOST', 'github.com') not in ('github.com', 'api.github.com'):
-                raise ValueError('external watch-pr requires GitHub.com')
-            c = {**c, 'repo': repo, '_external_github_read': True, '_github_project_repo': c['repo']}
+            c = github.external_read_target(c, repo)
     deadline = time.monotonic() + timeout
     caller = os.environ.get('ORCA_TERMINAL_HANDLE') or terminal
     # Claim before usage accounting or GitHub I/O so a slow watch cannot reclaim ownership.

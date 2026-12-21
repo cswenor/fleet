@@ -3,6 +3,7 @@ from base64 import b64decode
 from datetime import datetime, timezone, timedelta
 import json
 import math
+import os
 import re
 from urllib.parse import urlsplit
 from urllib.parse import quote
@@ -415,6 +416,13 @@ def external_repo(c, repo):
     if repo.casefold() == c['repo'].casefold():
         return c['repo']
     return repo.lower()
+
+
+def external_read_target(c, repo):
+    """Route a normalized external slug through the launch project's read policy."""
+    if os.environ.get('GH_HOST', 'github.com') not in ('github.com', 'api.github.com'):
+        raise ValueError('external GitHub reads require GitHub.com')
+    return {**c, 'repo': repo, '_external_github_read': True, '_github_project_repo': c['repo']}
 
 
 def require_named_repo_id(metadata, repo):

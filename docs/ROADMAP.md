@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-676:** [`thread report --repo`](main/task-threads.md#typed-builder-action-requests)
+verifies an external PR head using the same read auth as `watch-pr --repo`
+and includes the repository in Main's typed request. Without `--repo`, the
+task slot HEAD check remains unchanged. Consumer rollout is Main-owned.
+
 **TASK-675:** [`watch-pr --repo`](main/github-watch.md#watch-a-pr-in-another-repository)
 watches an explicitly selected GitHub.com repository using the launch config's
 read auth. Manual log-mode [`thread result`](design/lane-event-log.md#external-merge-settlement)

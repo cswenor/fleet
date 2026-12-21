@@ -1108,6 +1108,73 @@ class LaneThreadTests(unittest.TestCase):
                          {'fleet_report': {'ref': 'TASK-1', 'kind': 'release_ready', 'pr': 42, 'head': full_sha}})
         self.assertEqual(report['thread_id'], self.delivered[0]['--thread-id'])
 
+    def test_external_typed_report_verifies_live_pr_before_recording_one_question(self):
+        self.thread('open')
+        self.branch.side_effect = AssertionError('external report must not read slot HEAD')
+        root = 'https://api.github.com/repos/owner/consumer'
+        head = 'a' * 40
+        repo = {'id': 456, 'full_name': 'Owner/Consumer', 'url': root}
+        source = {'repo': {'id': 456}, 'ref': 'task-1-external', 'sha': head}
+        pull = {'number': 42, 'base': {'repo': {'id': 456}}, 'head': source}
+        flags = ('thread', 'report', 'TASK-1', '--kind', 'release_ready', '--repo',
+                 'Owner/Consumer', '--pr', '42', '--head', head.upper(), 'Gate evidence')
+
+        def execute(argv, cwd, *, env):
+            self.assertEqual(env['GH_HOST'], 'github.com')
+            body = {root: repo, f'{root}/pulls/42': pull}[argv[5]]
+            return subprocess.CompletedProcess(argv, 0, 'HTTP/2 200\n\n' + json.dumps(body), '')
+
+        with (patch.dict(os.environ, GH_HOST='api.github.com'),
+              patch('fleet.commands._execute', side_effect=execute)):
+            for row, changes, reason in (
+                (repo, {'full_name': 'owner/renamed'}, 'repository name changed'),
+                (repo, {'id': 123}, 'different repository ID'),
+                (pull, {'number': 43}, 'exact PR number'),
+                (pull, {'base': {'repo': {'id': 123}}}, 'base and source repository IDs'),
+                (source, {'repo': {'id': 123}}, 'base and source repository IDs'),
+                (source, {'repo': None}, 'PR evidence unavailable'),
+                (source, {'sha': 'b' * 40}, 'differs from current GitHub PR head'),
+                (source, {'ref': 'task-10-external'}, 'must start with task-1-'),
+            ):
+                with self.subTest(changes=changes), patch.dict(row, changes):
+                    self.invoke_cli(*flags, error=reason)
+                    self.assertNotIn('question', self.receipt())
+            self.native.assert_not_called()
+            self.pad.assert_called_once()  # Only thread open, no rejected report.
+            report = self.invoke_cli(*flags)
+            self.invoke_cli(*flags, error='pending decision')
+
+        message, = self.delivered
+        payload = json.loads(message['--payload'])
+        self.assertEqual(payload, {'fleet_report': {
+            'ref': 'TASK-1', 'kind': 'release_ready', 'pr': 42, 'head': head.upper(), 'repo': 'owner/consumer'}})
+        self.assertEqual(message['--type'], 'question')
+        self.assertEqual(report['payload'], payload)
+        self.assertEqual(report['thread_id'], message['--thread-id'])
+        self.assertFalse(report['settled'])
+        self.assertIn('"repo": "owner/consumer"', self.pad.call_args.args[-1])
+        rows, counts = mailbox.classify([{'id': report['message_id'], 'type': message['--type'],
+                                         'subject': message['--subject'], 'payload': message['--payload']}], 'main')
+        summary = mailbox.summary({'event': 'messages', 'counts': counts, 'batches': [
+            {'deliveryId': 'd', 'source': 'run', 'messages': rows}]})
+        self.assertIn('repo="owner/consumer"', summary)
+
+    def test_external_typed_report_refuses_unsafe_targets_without_stock_fallback(self):
+        self.thread('open')
+        flags = ('thread', 'report', 'TASK-1', '--kind', 'ci_failed', '--pr', '42',
+                 '--head', 'a' * 40, 'CI evidence', '--repo')
+        with patch('fleet.commands._execute') as execute:
+            self.invoke_cli(*flags, 'https://github.com/owner/consumer', error='OWNER/REPO')
+            self.invoke_cli(*flags, 'OWNER/PROJECT', error='omit --repo')
+            with patch.dict(os.environ, GH_HOST='enterprise.example'):
+                self.invoke_cli(*flags, 'owner/consumer', error='require GitHub.com')
+            with (patch.dict(os.environ, GH_HOST='github.com'),
+                  patch.dict(self.c, {'github': {'read_auth': {'external_repos': []}}})):
+                self.invoke_cli(*flags, 'owner/consumer', error='App read identity unavailable')
+            execute.assert_not_called()
+        self.assertNotIn('question', self.receipt())
+        self.native.assert_not_called()
+
     def test_steering_requires_main_and_check_does_not_ack_until_requested(self):
         self.thread('open')
         with self.assertRaisesRegex(ValueError, 'configured Main'):

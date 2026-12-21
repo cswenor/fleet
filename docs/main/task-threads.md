@@ -165,6 +165,14 @@ ownership, pending/ambiguous-send guards, unique native subthreads and durable
 Pad reply recording. Do not duplicate with a direct question. Typed `result`
 asks do not settle the task; `thread result` remains final settlement.
 
+For a PR hosted outside the launch repository, add `--repo OWNER/REPO`
+to `thread report` in log mode. Instead of the lane HEAD, Fleet verifies the
+exact GitHub PR number and head, with the verified repository ID on both
+base and source and a source branch starting with the lowercase primary Pad
+ref plus `-`. It uses the [same read policy as external `watch-pr`](github-watch.md#watch-a-pr-in-another-repository).
+The payload and summary include the external `repo`; Main still checks the
+live head and publication gates before approving any action.
+
 ### Carry a prerequisite
 
 TASK-41 permits an explicit Main-approved prerequisite within a live session,
