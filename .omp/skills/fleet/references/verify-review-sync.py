@@ -71,9 +71,11 @@ def verify(h1, t1, h2, t2, protected):
         raise ValueError('sync changed the reviewed PR delta or did not exactly incorporate the target delta')
 
     # Disjoint path deltas can still conflict when Git detects a directory
-    # rename. Keep Git's default rename behavior even in a customized checkout.
+    # rename. Use Git's stock rename settings, including the default limit
+    # (7000), so a local merge.renameLimit or diff.renameLimit cannot hide it.
     try:
         remerged_tree = git('-c', 'merge.renames=true', '-c', 'merge.directoryRenames=conflict',
+                            '-c', 'merge.renameLimit=7000',
                             'merge-tree', '--write-tree', '--no-messages', h1, t2).strip()
     except subprocess.CalledProcessError as error:
         if error.returncode == 1:

@@ -155,6 +155,21 @@ class ReviewSyncTests(unittest.TestCase):
         h2 = self.merge_target()
         self.assert_refused(self.verify(t2, h2), 'stock remerge of the reviewed head and new target conflicts')
 
+    def test_refuses_directory_rename_conflict_with_low_local_rename_limit(self):
+        guide = 'Installation instructions and examples.\n' * 10
+        details = 'Reference material for advanced configuration.\n' * 10
+        self.t1 = self.commit_files({'docs/guide.md': guide, 'docs/details.md': details})
+        self.git('switch', '-qC', 'change', self.t1)
+        self.h1 = self.commit_files({'docs/example.md': 'new reviewed doc\n'})
+        self.git('switch', '-q', 'main')
+        self.git('rm', '-r', 'docs')
+        t2 = self.commit_files({'guides/start.md': guide + 'Updated.\n',
+                                'guides/reference.md': details + 'Updated.\n'})
+        # Different basenames and edited blobs force the similarity search.
+        self.git('config', 'merge.renameLimit', '1')
+        h2 = self.merge_target()
+        self.assert_refused(self.verify(t2, h2), 'stock remerge of the reviewed head and new target conflicts')
+
     def test_refuses_matching_raw_deltas_with_different_tree(self):
         t2 = self.commit_files({'docs/guide.md': 'expanded\n'})
         h2 = self.merge_target()
