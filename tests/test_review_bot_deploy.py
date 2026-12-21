@@ -1,3 +1,5 @@
+from contextlib import ExitStack
+from http.client import IncompleteRead
 import json
 import os
 from pathlib import Path
@@ -9,7 +11,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from fleet.review_bot_deploy import _BIND_ISOLATION, deploy, docker, topology
+from fleet.review_bot_deploy import _BIND_ISOLATION, deploy, docker, project_name, topology
 from fleet.review_bot_ruleset import desired_ruleset
 
 
@@ -146,6 +148,119 @@ class DeploymentTests(unittest.TestCase):
             with patch.dict(os.environ, {'PATH': directory}), patch('fleet.review_bot_deploy._LIMIT', 100):
                 with self.assertRaises(ValueError):
                     docker('owned-context', ['version'])
+
+    def test_image_cleanup_requires_healthy_apply_and_a_known_outgoing_image(self):
+        c = self.config()
+        deployment = c['review_bot']['deployment']
+        deployment.update(ingress_network='proxy', runner_env_file='/private/runner.env')
+        repo = 'ghcr.io/cswenor/fleet-review-bot'
+        digest = lambda letter: 'sha256:' + letter * 64
+        live, previous, stale, refused, stopped, running, rollback, tagged, shared, foreign, dangling = map(
+            digest, 'abcdef01234')
+        pin_digest = digest('5')
+        c['review_bot']['source'] = {'repository': 'cswenor/fleet-review-bot', 'version': 'v1.0.0',
+                                     'commit': '0' * 40, 'image': repo + '@' + pin_digest}
+        roles = ('review', 'builder')
+        c['review_bot']['apps'] = {role: {'name': role, 'slug': role, 'id': index + 1,
+                                         'installation_id': index + 1, 'env_file': f'/private/app-{role}.env'}
+                                  for index, role in enumerate(roles)}
+        control = dict.fromkeys(('GITHUB_APP_ID', 'GITHUB_APP_PRIVATE_KEY_B64', 'GITHUB_WEBHOOK_SECRET',
+                                'OMP_GATEWAY_TOKEN', 'TYPESAFE_API_KEY', 'REVIEW_BOT_LOGIN', 'REVIEW_BOT_USER_ID',
+                                'BUILDER_BOT_LOGIN', 'BUILDER_BOT_USER_ID', 'REVIEW_APPROVERS'), '1')
+        envs = {'/private/app-review.env': control, deployment['control_env_file']: control,
+                deployment['runner_env_file']: {'OMP_GATEWAY_TOKEN': '1'},
+                deployment['gateway_env_file']: {'OMP_GATEWAY_TOKEN': '1', 'OMP_AUTH_BROKER_TOKEN': '1'},
+                deployment['broker_env_file']: {'OMP_AUTH_BROKER_TOKEN': '1'}}
+        project_container, stopped_container, running_container = (letter * 64 for letter in 'abc')
+        containers = {project_container: previous, stopped_container: stopped, running_container: running}
+        removed = []
+        events = []
+        scenario = 'preview'
+
+        def observed_status(*args, **kwargs):
+            events.append('status')
+            if scenario == 'truncated':
+                raise IncompleteRead(b'private partial body')
+            return {'healthy': scenario != 'unhealthy'}
+
+        def daemon(context, args, **kwargs):
+            self.assertEqual(context, 'explicit-context')
+            match args:
+                case ['context', 'inspect', *_]:
+                    return 'ssh://configured-target'
+                case ['network', 'inspect', *_]:
+                    return 'bridge'
+                case ['container', 'ls', '--quiet', '--no-trunc', '--all']:
+                    return '\n'.join(containers)
+                case ['container', 'ls', '--quiet', '--no-trunc', '--filter', label]:
+                    self.assertEqual(label, 'label=com.docker.compose.project=' + project_name(c))
+                    if scenario == 'no-running':
+                        return ''
+                    if scenario == 'mixed':
+                        return project_container + '\n' + running_container
+                    if scenario == 'inventory-error':
+                        raise ValueError('inventory unavailable')
+                    return project_container
+                case ['container', 'inspect', '--format', '{{.Image}}', *ids]:
+                    return '\n'.join(containers[identifier] for identifier in ids)
+                case ['compose', *flags]:
+                    self.assertIn('--wait', flags)
+                    events.append('compose')
+                    if scenario == 'compose-error':
+                        raise ValueError('compose failed')
+                    containers[project_container] = live
+                    return ''
+                case ['image', 'ls', *_]:
+                    if scenario == 'post-inventory-error':
+                        raise ValueError('inventory unavailable')
+                    rows = [(image, repo, '<none>', sha) for image, sha in (
+                        (live, pin_digest), (previous, digest('6')), (stale, digest('7')),
+                        (refused, digest('8')), (stopped, digest('9')), (running, digest('a')),
+                        (rollback, digest('b')), (tagged, digest('c')), (shared, digest('d')))]
+                    rows += [(rollback, repo, 'keep-Rollback', '<none>'), (tagged, repo, 'v1.0.0', '<none>'),
+                             (shared, 'elsewhere/shared', '<none>', digest('e')),
+                             (foreign, repo + '-different', '<none>', digest('f')),
+                             (dangling, '<none>', '<none>', '<none>')]
+                    return '\n'.join(' '.join(row) for row in rows if row[0] not in removed)
+                case ['image', 'rm', '--no-prune', image]:
+                    self.assertEqual(events, ['compose', 'status'])
+                    if image == refused:
+                        raise ValueError('daemon refused')
+                    self.assertEqual(image, stale)
+                    removed.append(image)
+                    return 'Untagged: ' + repo + '@' + digest('7') + '\nDeleted: ' + image + '\n'
+            self.fail(f'unexpected Docker args: {args}')
+
+        with ExitStack() as stack:
+            for name in ('verify_pin', 'app_client', 'verify_app', 'verify_installation', '_probe_target', 'private_parent'):
+                stack.enter_context(patch('fleet.review_bot_deploy.' + name))
+            stack.enter_context(patch('fleet.review_bot_deploy.read_environment', side_effect=envs.__getitem__))
+            stack.enter_context(patch('fleet.review_bot_deploy.docker', side_effect=daemon))
+            stack.enter_context(patch('fleet.review_bot_status.status', side_effect=observed_status))
+
+            self.assertEqual(deploy(c)['image_cleanup']['candidates'], [stale, refused])
+            self.assertEqual(events, [])
+            scenario = 'compose-error'
+            with self.assertRaisesRegex(ValueError, 'compose failed'):
+                deploy(c, apply=True, github=object())
+            self.assertEqual(events, ['compose'])
+            for scenario, reason in [('no-running', 'outgoing'), ('mixed', 'outgoing'),
+                                     ('inventory-error', 'outgoing'), ('unhealthy', 'not healthy'),
+                                     ('truncated', 'status is unavailable'), ('post-inventory-error', 'inventory unavailable')]:
+                with self.subTest(scenario=scenario):
+                    containers[project_container] = previous
+                    events.clear()
+                    result = deploy(c, apply=True, github=object())
+                    self.assertIn(reason, result['image_cleanup']['skipped'])
+                    self.assertEqual(removed, [])
+
+            scenario = 'healthy'
+            containers[project_container] = previous
+            events.clear()
+            result = deploy(c, apply=True, github=object())
+            self.assertEqual(result['image_cleanup'], {'candidates': [stale, refused],
+                                                       'removed': [stale], 'unconfirmed': [refused]})
+            self.assertEqual(deploy(c)['image_cleanup']['candidates'], [previous, refused])
 
     def test_apply_keeps_role_credentials_private_and_rejects_builder_authority(self):
         with tempfile.TemporaryDirectory() as directory:
