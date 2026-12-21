@@ -51,10 +51,14 @@ and successful tool results for the required reads (including any listed
 applicable skills). A listing, failed call or partial read is not coverage.
 Before accepting the verdict, recheck PR identity, target branch and tip, head,
 merge base and policy/overlay. Recheck ancestry at acceptance and before
-publication. If the target advances, bring the branch up to date by merge or
-rebase, rerun CI on the resulting head, and review it against the new tip.
-Rerun review if any other pinned input changes. Keep private logs out of Pad
-and GitHub. Final-head CI and any project publication gate remain independent.
+publication. If the target advances, bring the branch up to date and rerun
+exact-head CI. Obtain a fresh review except for a verified
+[docs-only manual target sync](manual-publication.md#carry-a-review-across-a-docs-only-target-sync)
+allowed by the pinned project policy. That exception carries a verified PASS
+or authorized Main waiver forward only on the same PR, never to a new PR,
+bot approval or arming. Rerun review if any other pinned input changes.
+Keep private logs out of Pad and GitHub. Final-head CI and any project
+publication gate remain independent.
 
 ## Findings and verdicts
 

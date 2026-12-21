@@ -131,7 +131,9 @@ including docs-only, has:
 1. A fresh independent read-only **unadvised Sol medium review** of the final
    head under the [pinned target policy](skills/fleet/references/review-policy.md).
    Advisory findings do not block `PASS` under the current policy. Follow the
-   [pinned recipe](../docs/main/independent-review.md) for Fleet's receipts.
+   [pinned recipe](../docs/main/independent-review.md) for Fleet's receipts;
+   only [verified docs-only target syncs](../docs/main/auto-merge.md#fleet-review-carry)
+   may reuse that review on the same PR.
 2. Green GitHub **CI** on the final head. Fleet has **no review bot**; CI is the
    second gate, not a claimed second human/model review.
 

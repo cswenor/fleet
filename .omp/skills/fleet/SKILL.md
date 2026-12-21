@@ -86,7 +86,9 @@ Use policy already in force on the PR's target branch, including the
 a candidate's changes do not govern its own review or publication.
 Project policy cannot waive independent review or green CI on the exact final
 PR head. Record that SHA with the review evidence and meet any stricter evidence
-requirements. A changed head requires fresh review and CI. Follow the
+requirements. A changed head requires fresh CI and normally fresh review;
+only the pinned project's permitted [manual docs-only sync](references/manual-publication.md#carry-a-review-across-a-docs-only-target-sync)
+can carry an accepted review forward. Follow the
 [configured arming order](references/review-and-publication.md#opt-in-botnative-auto-merge-mode);
 a manual-only `BASELINE-ONLY` verdict never authorizes arming.
 
