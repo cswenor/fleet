@@ -135,9 +135,9 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 ## Phase status and evidence
 
 **TASK-670:** [Review Bot deploy](main/review-bot.md#review-bot-deployment-and-observed-status)
-previews unused official bot images and removes them from the target Docker
-context only after healthy status. It keeps the image in use, the previous
-deployed release and rollback tags. Main owns any production rollout.
+previews unused digest-only bot images and prunes them after healthy status.
+It keeps the live and outgoing image for that apply, and all tagged images.
+Rollback uses the immutable release digest. Main owns any production rollout.
 
 **TASK-668 (owner via Hestia `msg_a6c0323ad5ec`):** The local Sol
 [review bar](../.omp/skills/fleet/references/review-policy.md#findings-and-verdicts)
