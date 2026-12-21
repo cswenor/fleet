@@ -84,8 +84,14 @@ def _no_process_or_open_journal(lane):
                 continue
             for field in ('cmdline', 'environ'):
                 data = (proc / field).read_bytes()
-                if any(marker in data for marker in markers) or launch_id in data.split(b'\0'):
+                if any(marker in data for marker in markers):
                     raise ValueError(f'a live launch process is visible at /proc/{proc.name}/{field}')
+                if field == 'cmdline' and launch_id in data:
+                    # Main's --launch ID selects the journal; it is not an OMP identity.
+                    args = data.split(b'\0')
+                    if any(arg == launch_id and (i == 0 or args[i - 1] != b'--launch')
+                           for i, arg in enumerate(args)):
+                        raise ValueError(f'a live launch process is visible at /proc/{proc.name}/{field}')
             field = 'fd'
             for fd in (proc / field).iterdir():
                 try:

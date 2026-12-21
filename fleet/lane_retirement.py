@@ -429,15 +429,21 @@ def _retire_vanished(c, log, lane, slot, pr, attestation):
         raise ValueError(f'{operation} requires the Pad workspace and item recorded at launch')
     _require_publication_quiescent(c, lane, verified_pr=False)
     proof = _vanished_checkout(c, started, slot, pr, dispatcher.fields(item).get('status'))
-    if backup := proof.get('backup_ref'):
+    if replay and (proof['head'] != recorded['head'] or proof.get('merge') != recorded.get('merge')):
+        raise ValueError('vanished-session checkout or merge differs from the committed settlement')
+    if backup := (recorded if replay else proof).get('backup_ref'):
         git = lane_threads._inspect_git
         expected = f'{backup} {proof["head"]} '
         refs = git(slot, ('for-each-ref', '--format=%(refname) %(objectname) %(symref)', backup)).splitlines()
         if expected not in refs:
             git(slot, ('update-ref', '--no-deref', backup, proof['head'], '0' * len(proof['head'])))
-    proof.update(vacancy, outstanding_steering=sorted(row['message_id'] for row in steers
-                                                      if not row.get('acknowledged_at')))
-    pad_comment = _vanished_pad_note(c, lane, slot, name, attempt, proof, attestation, ids)
+    if replay:
+        note_proof = {key: value for key, value in recorded.items() if key not in ('pad_comment', 'attestation')}
+    else:
+        proof.update(vacancy, outstanding_steering=sorted(row['message_id'] for row in steers
+                                                          if not row.get('acknowledged_at')))
+        note_proof = proof
+    pad_comment = _vanished_pad_note(c, lane, slot, name, attempt, note_proof, attestation, ids)
     steering._main(c, operation=operation)
     # Pad and GitHub reads can outlive a local observation. Recheck the checkout
     # and both vacancy witnesses at the append boundary, without sending input.
@@ -447,13 +453,17 @@ def _retire_vanished(c, log, lane, slot, pr, attestation):
     )
     if head != proof['head']:
         raise ValueError('vanished-session retirement HEAD changed during Pad recording')
-    vacancy = lane_vacancy.require(c, slot, lane)
     if not replay:
+        evidence = {**_exact(lane), 'disposition': 'EXITED',
+                    'proof': {**proof, **lane_vacancy.require(c, slot, lane),
+                              'pad_comment': pad_comment, 'attestation': attestation}}
+        if 'merge' in proof or proof['pad_status'] in ('done', 'cancelled'):
+            evidence['completion'] = {**proof.get('merge', {'kind': 'vanished'}),
+                                      'finished_ref': lane.ref, 'launch_id': lane.launch_id}
         lane = log.append('settled_outcome', {
-            **lanelog._launch_observation(lane),
-            'evidence': {**_exact(lane), 'disposition': 'EXITED',
-                         'proof': {**proof, 'pad_comment': pad_comment, 'attestation': attestation}},
+            **lanelog._launch_observation(lane), 'evidence': evidence,
         }, expected_seq=lane.seq)
+    vacancy = lane_vacancy.require(c, slot, lane)
     released = log.append('release', {'launch_id': lane.launch_id, 'shell': {
         **_exact(lane), 'observed_slot': lane.slot, 'observed_seq': lane.seq,
         'state': 'WITNESSED-CLOSED', 'proof': vacancy,

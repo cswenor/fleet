@@ -454,7 +454,11 @@ class LaneRetirementTests(unittest.TestCase):
         mount = self.proc / str(os.getpid())
         mount.mkdir()
         (mount / 'mountinfo').write_text('25 29 0:23 / /proc rw - proc proc rw\n')
-        (mount / 'status').write_text('Uid:\t0\t0\t0\t0\nState:\tZ (zombie)\n')
+        uid = os.getuid()
+        (mount / 'status').write_text(f'Uid:\t{uid}\t{uid}\t{uid}\t{uid}\nState:\tS (sleeping)\n')
+        (mount / 'cmdline').write_bytes(b'fleet\0retire\0--launch\0launch\0--vanished-session\0')
+        (mount / 'environ').touch()
+        (mount / 'fd').mkdir()
         self.enterContext(patch.object(lane_vacancy, 'PROC', self.proc))
         return git, head
 
@@ -558,10 +562,30 @@ class LaneRetirementTests(unittest.TestCase):
         _, head = self.vanished_checkout(status='open')
         self.merge['head_sha'] = head
         self.vanished_cli(error='requires Pad done/cancelled')
+        # A pane that appears after settlement must block release until a fresh witness
+        # succeeds; a later legitimate Pad status change does not invalidate the note.
+        append = lanelog._LockedLog.append
+
+        def pane_appears(log, kind, payload, **kw):
+            updated = append(log, kind, payload, **kw)
+            if kind == 'settled_outcome':
+                self.roster['terminal'][1].append(self.terminal | {'executionHostId': 'local'})
+            return updated
+
+        with patch.object(lanelog._LockedLog, 'append', pane_appears):
+            self.vanished_cli('--pr', '42', error='still present in Orca')
+        self.assertEqual(self.fold().phase, 'SETTLED')
+        self.roster['terminal'][1].clear()
+        self.pad_item['fields']['status'] = 'done'
         result = self.vanished_cli('--pr', '42')
         self.assertNotIn('backup_ref', result)
         self.assertEqual(self.fold().evidence['proof']['merge']['pr'], 42)
         self.assertEqual(self.actions, [])
+        self.pad_write.assert_called_once()
+        with self.assertRaisesRegex(ValueError, 'select a different task'):
+            launcher._lane_admission(self.c, 'TASK-1', self.slot)
+        with self.assertRaisesRegex(ValueError, 'requires ordinary PR retirement'):
+            launcher._lane_admission(self.c, 'TASK-1', self.slot, continue_merged=True)
 
     def test_vanished_cli_at_launch_base_requires_remote_absent(self):
         _, head = self.vanished_checkout(status='open', at_base=True)

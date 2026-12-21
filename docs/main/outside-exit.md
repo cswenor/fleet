@@ -28,7 +28,8 @@ If interrupted, retry the same command with the original evidence and PR.
 An unconfirmed Pad write is only looked up, never sent again.
 
 `FREE` restores capacity, not launch approval. Normal `fleet launch` guards
-still apply. If the old checkout contains unpublished commits, verify the
+still apply. A vanished-session retirement of closed or merged work does not
+authorize a same-ref continuation. If the old checkout contains unpublished commits, verify the
 recorded backup ref and switch to an up-to-date `main`-based lane branch
 before launching new work; do not reset or delete the task branch.
 
