@@ -135,8 +135,9 @@ The guard rebinds the review artifacts and session to H1/T1, runs the
 [Git verifier](verify-review-sync.py) from T2, then requires the same live PR,
 target branch, T2 and H2. The verifier checks every parent transition in the
 target advance (including reverted changes), a direct ordered H1/T2 merge,
-and identical raw deltas on both sides of the merge. An unrelated history
-root or non-doc change relative to any parent is ineligible. Only regular,
+and identical raw deltas on both sides of the merge. Stock Git must also
+remerge H1 with T2 without conflicts and produce exactly H2's tree. An unrelated
+history root or non-doc change relative to any parent is ineligible. Only regular,
 non-executable Markdown outside protected paths qualifies. Main must examine
 the reported paths at every target commit and confirm they are not
 review, agent, Fleet, CI, test or config inputs with unfamiliar names. Unclear

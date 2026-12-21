@@ -69,6 +69,20 @@ def verify(h1, t1, h2, t2, protected):
     # and after blob IDs and modes; matching both forbids overlap and merge edits.
     if pr_delta != raw_diff(t2, h2) or target_delta != raw_diff(h1, h2):
         raise ValueError('sync changed the reviewed PR delta or did not exactly incorporate the target delta')
+
+    # Disjoint path deltas can still conflict when Git detects a directory
+    # rename. Use Git's stock rename settings, including the default limit
+    # (7000), so a local merge.renameLimit or diff.renameLimit cannot hide it.
+    try:
+        remerged_tree = git('-c', 'merge.renames=true', '-c', 'merge.directoryRenames=conflict',
+                            '-c', 'merge.renameLimit=7000',
+                            'merge-tree', '--write-tree', '--no-messages', h1, t2).strip()
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 1:
+            raise ValueError('stock remerge of the reviewed head and new target conflicts') from error
+        raise
+    if remerged_tree != git('rev-parse', '--verify', f'{h2}^{{tree}}').strip():
+        raise ValueError('stock remerge tree does not match the final head tree')
     return sorted(map(os.fsdecode, paths))
 
 

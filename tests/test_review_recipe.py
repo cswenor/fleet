@@ -37,8 +37,8 @@ class ReviewSyncTests(unittest.TestCase):
         self.h1 = self.commit_files({'app.py': 'reviewed\n'})
         self.git('switch', '-q', 'main')
 
-    def git(self, *args):
-        return subprocess.check_output(['git', *args], cwd=self.repo, env=self.env,
+    def git(self, *args, input=None):
+        return subprocess.check_output(['git', *args], cwd=self.repo, env=self.env, input=input,
                                        stderr=subprocess.PIPE, text=True).strip()
 
     def commit_files(self, files):
@@ -142,6 +142,43 @@ class ReviewSyncTests(unittest.TestCase):
         self.h1 = self.commit_files({'docs/guide.md': 'PR edit\n'})
         h2 = self.merge_target('-s', 'ours')
         self.assert_refused(self.verify(t2, h2), 'sync changed')
+
+    def test_refuses_directory_rename_conflict_with_unchanged_raw_deltas(self):
+        self.git('mv', 'docs', 'guides')
+        self.git('commit', '-qm', 'move the docs directory')
+        t2 = self.git('rev-parse', 'HEAD')
+        self.git('switch', '-q', 'change')
+        self.h1 = self.commit_files({'docs/example.md': 'new reviewed doc\n'})
+        # Keeping the addition in its original directory preserves both raw
+        # deltas, but stock Git reports a file-location conflict instead.
+        self.git('config', 'merge.directoryRenames', 'false')
+        h2 = self.merge_target()
+        self.assert_refused(self.verify(t2, h2), 'stock remerge of the reviewed head and new target conflicts')
+
+    def test_refuses_directory_rename_conflict_with_low_local_rename_limit(self):
+        guide = 'Installation instructions and examples.\n' * 10
+        details = 'Reference material for advanced configuration.\n' * 10
+        self.t1 = self.commit_files({'docs/guide.md': guide, 'docs/details.md': details})
+        self.git('switch', '-qC', 'change', self.t1)
+        self.h1 = self.commit_files({'docs/example.md': 'new reviewed doc\n'})
+        self.git('switch', '-q', 'main')
+        self.git('rm', '-r', 'docs')
+        t2 = self.commit_files({'guides/start.md': guide + 'Updated.\n',
+                                'guides/reference.md': details + 'Updated.\n'})
+        # Different basenames and edited blobs force the similarity search.
+        self.git('config', 'merge.renameLimit', '1')
+        h2 = self.merge_target()
+        self.assert_refused(self.verify(t2, h2), 'stock remerge of the reviewed head and new target conflicts')
+
+    def test_refuses_matching_raw_deltas_with_different_tree(self):
+        t2 = self.commit_files({'docs/guide.md': 'expanded\n'})
+        h2 = self.merge_target()
+        # Recursive raw diffs don't report an empty subtree.
+        empty_tree = self.git('mktree', input='')
+        entries = self.git('ls-tree', h2)
+        tree = self.git('mktree', input=f'{entries}\n040000 tree {empty_tree}\tempty\n')
+        edited = self.git('commit-tree', tree, '-p', self.h1, '-p', t2, '-m', 'add empty subtree')
+        self.assert_refused(self.verify(t2, edited), 'stock remerge tree does not match')
 
     def test_refuses_extra_edits_in_otherwise_clean_merge(self):
         t2 = self.commit_files({'docs/guide.md': 'target edit\n'})
