@@ -112,6 +112,16 @@ class ReviewSyncTests(unittest.TestCase):
         h2 = self.merge_target()
         self.assert_refused(self.verify(t2, h2), 'app.py')
 
+    def test_refuses_unrelated_root_even_with_identical_merge_tree(self):
+        self.commit_files({'docs/guide.md': 'expanded\n'})
+        # The independent snapshot includes code; comparing the target merge
+        # only to its two parents would report just the guide change.
+        root = self.git('commit-tree', 'HEAD^{tree}', '-m', 'independent snapshot')
+        t2 = self.git('commit-tree', 'HEAD^{tree}', '-p', self.t1, '-p', root, '-m', 'target merge')
+        self.git('switch', '-qC', 'main', t2)
+        h2 = self.merge_target()
+        self.assert_refused(self.verify(t2, h2), 'target introduced an unrelated root')
+
     def test_allows_docs_only_target_merge_with_fully_reverted_delta(self):
         self.git('switch', '-qc', 'docs-side')
         self.commit_files({'docs/guide.md': 'expanded\n'})

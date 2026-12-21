@@ -55,6 +55,8 @@ def verify(h1, t1, h2, t2, protected):
     paths = set()
     for line in git('rev-list', '--parents', f'{t1}..{t2}').decode().splitlines():
         commit, *parents = line.split()
+        if not parents:
+            raise ValueError(f'target introduced an unrelated root: {commit}')
         # A first-parent comparison can hide a code revert relative to a
         # second parent that is already on target (and a later restoration).
         for parent in parents:
