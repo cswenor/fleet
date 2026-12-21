@@ -16,6 +16,13 @@ kind/PR/head. Await `thread wait`; do not duplicate via direct question.
 The same pending/ambiguous-question guards apply. Typed `result` does not
 settle the attempt; `thread result` remains final settlement.
 
+In log mode, add `--repo OWNER/REPO` for a PR hosted outside the launch repo.
+Fleet uses the same GitHub.com read auth as `watch-pr --repo` (configured
+App required if present; no snapshots). It verifies the named repository ID
+on both PR sides, the PR number and head, and the source branch prefix
+`<lowercase-primary-ref>-` instead of comparing the lane HEAD. The report
+payload and summary include `repo`. This does not change publication gates.
+
 Run anything that can exceed a few minutes (test suites, evals, profilers,
 CI waits) as an async background job with an explicit timeout sized to the
 expected runtime plus margin, and process its completion when it wakes you.

@@ -2,13 +2,12 @@
 
 from dataclasses import dataclass
 from math import isfinite
-import os
 import re
 from urllib.parse import urlencode
 
 from . import dispatcher, github_api
 from .commands import CommandError, gh, json_run, run
-from .github import external_repo, github_com_repo_id, require_named_repo_id
+from .github import external_read_target, external_repo, github_com_repo_id, require_named_repo_id
 from .lanelog import Snapshot
 from .restart import _has_handoff_action, _timestamp
 
@@ -149,10 +148,8 @@ def select_external_merge(c, lane, *, repo, pr, branch, head):
     prefix = f'{lane.ref.lower()}-'
     if not branch.startswith(prefix):
         raise ValueError(f'external merge source branch must start with {prefix}')
-    if os.environ.get('GH_HOST', 'github.com') not in ('github.com', 'api.github.com'):
-        raise ValueError('external merge attribution requires GitHub.com')
+    target = external_read_target(c, repo)
     _require_clock(c)
-    target = {**c, 'repo': repo, '_external_github_read': True, '_github_project_repo': c['repo']}
     root = f'https://api.github.com/repos/{repo}'
     with github_api.Session(target) as session:
         session.require_app = bool(target.get('github', {}).get('read_auth'))

@@ -9,9 +9,9 @@ from tempfile import TemporaryDirectory
 import time
 from uuid import uuid4
 
-from . import lane_completion, lanelog, restart, state, steering, threads
+from . import github_api, lane_completion, lanelog, restart, state, steering, threads
 from .commands import CommandError, gh, json_run, orca, run
-from .github import external_repo
+from .github import external_read_target, external_repo, require_named_repo_id
 from .launcher import resolve_model
 from .mailbox import NativeProcessNotStarted, request, send_with_receipt
 from .parking import _has_cross_repo_marker
@@ -138,6 +138,37 @@ def _record_question(c, lane, attempt, save, question, *, timeout=_io_timeout):
         save()
 
 
+def _verify_external_report(c, lane, repo, pr, head):
+    launch_repo = lane.request['repo']
+    if repo == c['repo'] or repo.casefold() == launch_repo.casefold():
+        raise ValueError('external report requires another repository; omit --repo for the task slot HEAD')
+    target = external_read_target(c, repo)
+    root = f'https://api.github.com/repos/{repo}'
+    with github_api.Session(target) as session:
+        session.require_app = bool(target.get('github', {}).get('read_auth'))
+        repo_id = require_named_repo_id(gh(target, 'api', root), repo)
+        if repo_id == lane.request['repo_id']:
+            raise ValueError('external report requires a different repository ID than the launch')
+        pull = gh(target, 'api', f'{root}/pulls/{pr}')
+    try:
+        number = pull['number']
+        base_id = pull['base']['repo']['id']
+        source = pull['head']
+        source_id = source['repo']['id']
+        branch, sha = source['ref'], source['sha']
+    except (KeyError, TypeError) as exc:
+        raise ValueError('external report PR evidence unavailable') from exc
+    if type(number) is not int or number != pr:
+        raise ValueError('external report requires the exact PR number')
+    if any(type(value) is not int or value != repo_id for value in (base_id, source_id)):
+        raise ValueError('external report requires the exact PR base and source repository IDs')
+    if not isinstance(sha, str) or sha.lower() != head.lower():
+        raise ValueError('external report head differs from current GitHub PR head')
+    prefix = f'{lane.ref.lower()}-'
+    if not isinstance(branch, str) or not branch.startswith(prefix):
+        raise ValueError(f'external report source branch must start with {prefix}')
+
+
 def _question(c, lane, slot, attempt, save, args):
     if 'result' in attempt:
         raise ValueError('this attempt is completing or settled')
@@ -149,7 +180,11 @@ def _question(c, lane, slot, attempt, save, args):
     if args.thread_command == 'report':
         body, subject = args.text, f'{lane.ref}: {args.kind}'
         payload = threads._report_payload(lane.ref, args.kind, args.pr, args.head, body)
-        if args.head.lower() != run(['git', 'rev-parse', 'HEAD'], slot).strip().lower():
+        if (repo := getattr(args, 'repo', None)) is not None:
+            repo = external_repo(c, repo)
+            _verify_external_report(c, lane, repo, args.pr, args.head)
+            payload['fleet_report']['repo'] = repo
+        elif args.head.lower() != run(['git', 'rev-parse', 'HEAD'], slot).strip().lower():
             raise ValueError('report head differs from current task slot HEAD')
     else:
         body, subject = args.body, args.subject or f'{lane.ref}: decision'

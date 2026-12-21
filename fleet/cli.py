@@ -151,6 +151,7 @@ def main():
                    choices=('release_ready', 'review_request', 'ci_failed', 'result'))
     t.add_argument('--pr', type=int, required=True)
     t.add_argument('--head', required=True, help='full commit SHA')
+    t.add_argument('--repo', metavar='OWNER/REPO', help='verify the head of a PR in another GitHub.com repository')
     t.add_argument('text')
     t = commands.add_parser('wait')
     t.add_argument('ref')
@@ -355,6 +356,8 @@ def main():
                                     'is needed. Use fleet thread wait for the reply; follow up '
                                     'with reply/status in this same native subthread, not a new question.'}
             elif args.thread_command == 'report':
+                if args.repo is not None:
+                    raise ValueError('external reports require a disposable log-mode task thread')
                 result = threads.report(c, args.ref, args.kind, args.pr, args.head, args.text)
             elif args.thread_command == 'wait':
                 result = threads.wait(c, args.ref, args.timeout)

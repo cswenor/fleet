@@ -77,8 +77,10 @@ directly, never from project snapshots. Events and exit codes are unchanged.
 Without an App it uses stock `gh`. With an App, list the target in
 `github.read_auth.external_repos`; the installation must select exactly the
 project plus that list. Each read token is repository-scoped. No App fallback.
-Watching does not attribute the PR or change publication policy.
-See [external merge settlement](../design/lane-event-log.md#external-merge-settlement).
+Watching does not attribute the PR or change publication policy. Use
+[`thread report --repo`](task-threads.md#typed-builder-action-requests) for
+Main action on an external head, or see
+[external merge settlement](../design/lane-event-log.md#external-merge-settlement).
 
 ### Review Bot PRs from a Fleet lane
 

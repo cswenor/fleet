@@ -650,6 +650,8 @@ def summary(result, bodies=False, legacy_history=False):
                 if isinstance(report, dict):
                     lines[-1] += (f" kind={field(report.get('kind'))}"
                                   f" PR={field(report.get('pr'))} head={field(report.get('head'))}")
+                    if 'repo' in report:
+                        lines[-1] += f" repo={field(report['repo'])}"
                 if bodies:
                     lines[-1] += f" type={field(row.get('type'))}"
                     lines.extend(('--- BODY ---', body_text(row.get('body') or ''),
