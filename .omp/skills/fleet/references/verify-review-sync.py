@@ -54,12 +54,15 @@ def verify(h1, t1, h2, t2, protected):
 
     paths = set()
     for line in git('rev-list', '--parents', f'{t1}..{t2}').decode().splitlines():
-        commit, parent, *_ = line.split()
-        paths.update(doc_paths(raw_diff(parent, commit), protected))
+        commit, *parents = line.split()
+        # A first-parent comparison can hide a code revert relative to a
+        # second parent that is already on target (and a later restoration).
+        for parent in parents:
+            paths.update(doc_paths(raw_diff(parent, commit), protected))
     target_delta = raw_diff(t1, t2)
     pr_delta = raw_diff(t1, h1)
-    if not target_delta or not pr_delta:
-        raise ValueError('expected nonempty reviewed PR and target documentation changes')
+    if not paths or not pr_delta:
+        raise ValueError('expected nonempty reviewed PR and target documentation history')
     # Compare both sides of the merge. Raw deltas include the complete before
     # and after blob IDs and modes; matching both forbids overlap and merge edits.
     if pr_delta != raw_diff(t2, h2) or target_delta != raw_diff(h1, h2):

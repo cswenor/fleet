@@ -133,11 +133,12 @@ additional project policy file or directory; repeat those arguments at merge.
 
 The guard rebinds the review artifacts and session to H1/T1, runs the
 [Git verifier](verify-review-sync.py) from T2, then requires the same live PR,
-target branch, T2 and H2. The verifier checks the whole target advance (including
-reverted commits), a direct ordered H1/T2 merge, and identical raw deltas on
-both sides of the merge. It allows only regular, non-executable Markdown
-outside protected paths. Main must also examine the reported paths at every
-target commit and confirm changes are only non-policy documentation, not
+target branch, T2 and H2. The verifier checks every parent transition in the
+target advance (including reverted changes), a direct ordered H1/T2 merge,
+and identical raw deltas on both sides of the merge. A target-side merge with
+non-doc changes relative to any parent is ineligible. Only regular,
+non-executable Markdown outside protected paths qualifies. Main must examine
+the reported paths at every target commit and confirm they are not
 review, agent, Fleet, CI, test or config inputs with unfamiliar names. Unclear
 classification or any failed check means fresh review; the script alone does
 not verify the verdict, authorize a carry, or check CI.

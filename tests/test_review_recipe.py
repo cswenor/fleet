@@ -94,6 +94,36 @@ class ReviewSyncTests(unittest.TestCase):
         h2 = self.merge_target()
         self.assert_refused(self.verify(t2, h2), 'app.py')
 
+    def test_refuses_code_revert_hidden_on_a_target_merges_second_parent(self):
+        older_main = self.t1
+        self.t1 = self.commit_files({'app.py': 'new target code\n'})
+        self.git('switch', '-qC', 'change', self.t1)
+        self.h1 = self.commit_files({'feature.py': 'reviewed\n'})
+
+        self.git('switch', '-qc', 'docs-side', older_main)
+        self.commit_files({'docs/guide.md': 'expanded\n'})
+        # The side branch retains older code while merging in the target.
+        self.git('merge', '--no-edit', '-s', 'ours', 'main')
+        side = self.git('rev-parse', 'HEAD')
+        self.git('switch', '-q', 'main')
+        self.commit_files({'docs/guide.md': 'expanded\n'})
+        t2 = self.git('commit-tree', 'HEAD^{tree}', '-p', self.t1, '-p', side, '-m', 'restore code')
+        self.git('reset', '--hard', t2)
+        h2 = self.merge_target()
+        self.assert_refused(self.verify(t2, h2), 'app.py')
+
+    def test_allows_docs_only_target_merge_with_fully_reverted_delta(self):
+        self.git('switch', '-qc', 'docs-side')
+        self.commit_files({'docs/guide.md': 'expanded\n'})
+        self.commit_files({'docs/guide.md': 'old\n'})
+        self.git('switch', '-q', 'main')
+        self.git('merge', '--no-ff', '--no-edit', 'docs-side')
+        t2 = self.git('rev-parse', 'HEAD')
+        h2 = self.merge_target()
+        result = self.verify(t2, h2)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['target_docs'], ['docs/guide.md'])
+
     def test_refuses_conflict_resolution(self):
         # Both sides edit the same document. Even a resolution that preserves
         # reviewed code is not an unchanged before/after delta.
