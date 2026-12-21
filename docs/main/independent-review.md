@@ -174,7 +174,7 @@ The review request below provides optional additional invariants and context, no
 ${REVIEW_REQUEST:-}
 --- End review request ---
 Trusted host skill files (none if not listed):$REVIEW_SKILL_FILES
-Apply the shared Fleet review policy in the bundle for coverage, findings and the standalone verdict. State and cite the target project's declared threat model. Read code-review if listed; for docs, policy or contracts read intended-vs-implemented if listed. Consult only the listed references; if a skill is absent, apply the shared policy without it. Do not edit, delegate, invoke advisors or other models, or publish."
+Follow the bundled Fleet policy for coverage and verdict. Calibrate severity by demonstrated impact: supported non-red-line edge cases are advisory; false approvals block. Missing required evidence withholds. Cite the target threat model. Read listed code-review and, for docs, policy or contracts, listed intended-vs-implemented. Use only listed skill references; otherwise rely on the bundled policy. Do not edit, delegate, use advisors or other models, or publish."
 )
 ```
 
@@ -230,7 +230,9 @@ PR, including docs-only. Under the current policy, `PASS` with advisory
 FOLLOW-UP satisfies gate one without a Pad filing requirement. For older pinned
 policy, use its verdict rules. GO also checks the project's current
 `review.accepted_verdicts` if set. If Main narrows it, notify in-flight builders;
-their launch prompts do not update. A Fleet manual verdict cannot authorize arming.
+their launch prompts do not update. The only Fleet exception for a completed
+`WITHHOLD` is the [owner-bound Fleet Main waiver](auto-merge.md#fleet-main-waiver);
+keep the actual verdict. A Fleet manual verdict cannot authorize arming.
 
 Before accepting a verdict, match the intended repository, PR number and
 head to the private directory name and `review-input.json` written before omp.

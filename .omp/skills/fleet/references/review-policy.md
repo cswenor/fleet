@@ -64,14 +64,23 @@ introduces, worsens or makes newly reachable one of these concrete outcomes:
 
 - Secret leakage or cross-user data exposure.
 - Data loss or corruption.
-- Broken core acceptance, including failure of a core supported path.
+- Broken core acceptance, including failure of a core supported path or a
+  false approval that lets a change pass without a required gate.
 - Broken build or CI, including skipping a required check's real verification.
 
 These are P0/P1 outcomes. Assign severity from the demonstrated consequence:
-a label alone neither creates nor clears a blocker. An unstated core
-requirement can still matter. Cite `file:line`, feasible failure steps,
-observable harm, source evidence and the strongest counterargument checked.
-Verify claimed prior resolutions; reopen them only with new evidence.
+a label alone neither creates nor clears a blocker. False approval with a
+supported in-scope trigger is critical even if the trigger is rare.
+An unstated core requirement can still matter. For a blocker, cite `file:line`,
+a supported trigger, the violated obligation, concrete harm and the strongest
+counterargument checked. Verify claimed prior resolutions; reopen them only
+with new evidence.
+
+Do not promote a narrow-environment defect, a multi-step race or a
+hypothetical downstream risk without evidence of a red-line consequence.
+A supported defect without that impact is P2 (or P3 for smaller issues);
+drop disproven claims. Missing evidence for review coverage is separate
+from severity and still prevents `PASS`.
 
 P2/P3 and **PRE-EXISTING** issues are advisory **FOLLOW-UP**. Cite the pinned
 baseline to show a pre-existing defect was already reachable and the PR did
@@ -125,6 +134,12 @@ introduced defect that meets the blocking bar above.
   “a hypothetical future edit wouldn't be caught” is not a present failure.
 - Scope expansions, late requests about untouched files, docs wording nits,
   helper deduplication, or narrow single-owner CLI races without material harm.
+- Narrow terminal wrap changes a stall label, not recovery behavior; a reused
+  stall timer sends an operator notice early without starting or stopping work.
+- Canceling a reservation before main advances blocks an automatic retry, but
+  leaves work intact and a supported continuation available.
+- `/rereview` on a draft does not trigger a review; after marking ready the
+  operator can retry, and draft status still prevents publication.
 
 **Blocking P0/P1 (real harm)**
 
@@ -132,7 +147,7 @@ introduced defect that meets the blocking bar above.
   settlement; incorrect SRD multiclass spell-slot math; a sibling hold
   prevents released items from filing; a new filing path lacks Undo.
 - Actual secret or credential leakage, cross-user data exposure, data loss or
-  corruption, or a broken build or CI.
+  corruption, a broken build or CI, or a false approval that bypasses a gate.
 
 ## Review rounds and escalation
 
@@ -152,5 +167,6 @@ non-critical findings, Main checks [override eligibility and routing](../SKILL.m
 before requesting an override. A pending Review App check or initial ambiguous
 verdict is not a completed review eligible for override.
 Only use a [Main-only waiver](manual-publication.md#main-only-waiver) under an
-explicit pinned project binding. Neither route is a builder bypass or clears
-a critical finding, missing evidence or nongreen required CI.
+explicit pinned project binding; Fleet has its own bound procedure.
+No waiver route clears a critical finding, missing evidence or nongreen
+required CI, or lets a builder merge without its project's required GO.

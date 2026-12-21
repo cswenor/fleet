@@ -95,8 +95,9 @@ approved merges. Neither mitigation replaces the preflight.
 
 Default: no delegation. This path is only for a non-bot manual repository with
 independent Sol review and an explicit, owner-authorized Main waiver binding
-on the pinned target. It does not apply to Fleet itself, bot-reviewed repos
-(including manual ones), auto-merge or merge queues. Existing
+on the pinned target. It does not apply to bot-reviewed repos (including
+manual ones), auto-merge or merge queues. Fleet itself has a
+[separate project-specific waiver](https://github.com/cswenor/fleet/blob/main/docs/main/auto-merge.md#fleet-main-waiver).
 [Hestia Override instructions](../SKILL.md#review-overrides) remain separate.
 
 After a `WITHHOLD` in round two or later, the builder stops corrective pushes and
