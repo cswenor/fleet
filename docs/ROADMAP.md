@@ -134,6 +134,14 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-668 (owner via Hestia `msg_a6c0323ad5ec`):** The local Sol
+[review bar](../.omp/skills/fleet/references/review-policy.md#findings-and-verdicts)
+classifies low-impact edge cases as advisory without weakening red lines,
+including false approval. The [Fleet-only Main waiver](main/auto-merge.md#fleet-main-waiver)
+keeps independent review, required exact-head CI and exact-head GO. Review Bot
+still uses Hestia Override. Fleet Main coordinates vendored-policy PRs through
+Muster, Clear Intent, My Palate and Playset Mains after Fleet publication.
+
 **TASK-655:** Run-bound Main can [retire an idle unpublished launch under an
 owner hold](design/lane-event-log.md#abandon-an-unpublished-launch-under-an-owner-hold)
 without closing the Pad task or changing its branch. Main owns installation
@@ -213,8 +221,8 @@ Sol review in round two or later if only non-critical findings remain and
 required CI is green. Main verifies that live strict CI protection on the target
 applies to the merge credential, records it with each waiver, rationale and
 backlog ref on the PR and Pad, and rechecks it before the existing guarded
-merge. Consumer adoption is
-Main-owned. Fleet and bot repositories keep their existing gates and Hestia route.
+merge. Consumer adoption is Main-owned. TASK-668 adds a separate Fleet-only
+waiver; Review Bot stays on Hestia Override.
 
 **TASK-618:** The Main waiver rechecks the authorized PR base branch after
 preflight and refuses before sending the merge if the branch differs or cannot

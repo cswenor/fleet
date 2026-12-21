@@ -2,6 +2,7 @@
 # Fleet manual review: https://github.com/cswenor/fleet/blob/main/docs/MAIN.md#independent-review
 # Other projects: use the target's policy and .omp/skills/fleet/references/review-and-publication.md.
 # Reviewer contract: .omp/skills/fleet/references/review-policy.md on the pinned target.
+# Severity comes from that policy's Findings and verdicts, not from model settings.
 # No host paths: copy unchanged with the project workflow skill.
 modelRoles:
   default: openai-codex/gpt-6.2-sol:medium

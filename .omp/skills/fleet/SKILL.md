@@ -55,7 +55,8 @@ with mode `0600` and shares the path. Never paste secrets into mail.
 
 Follow the [two-round stop](references/review-policy.md#review-rounds-and-escalation).
 If the pinned project policy explicitly delegates this decision to Main, use
-the [Main-only manual waiver](references/manual-publication.md#main-only-waiver).
+the bound procedure: [Fleet's own waiver](https://github.com/cswenor/fleet/blob/main/docs/main/auto-merge.md#fleet-main-waiver)
+or the [consumer Main-only waiver](references/manual-publication.md#main-only-waiver).
 Otherwise, if the owner authorizes non-critical overrides and only non-critical
 findings still hold the PR, Main may send Hestia a `question` with subject
 `Override: OWNER/REPO#PR`, exact head, green non-review CI evidence, each

@@ -62,6 +62,28 @@ for a retarget, and neither the head match nor strict checks atomically pins
 the target branch and SHA. For repositories without strict required checks,
 Main keeps at most one outstanding manual GO per repository.
 
+#### Fleet Main waiver
+
+Owner authorization (2026-12-20, via Hestia `msg_a6c0323ad5ec`, Pad `PLAN-9`):
+for manual `cswenor/fleet` PRs only, Fleet Main may waive non-critical findings
+from a completed independent `WITHHOLD` in round two or later and issue the
+ordinary exact-head MERGE GO above. Check the [full review evidence and pinned
+inputs](independent-review.md#independent-review), round history, all required CI
+green on that head, and live `CLEAN` merge state. Do not waive missing evidence,
+uncertain severity, a project veto, or any red-line impact: real secret leakage,
+cross-user exposure, data loss or corruption, broken core acceptance (including
+false approval), or broken build/CI.
+
+Record the PR, head, target tip, session, actual verdict and round, exact-head
+CI link, the live PR identity recheck (the wrapper does not run it for
+`WITHHOLD`), and each waived finding with its rationale and Pad backlog ref on
+both the PR and assigned Pad task before issuing GO. Keep the receipt unmodified.
+Main and builder still use the same live base/head guard above. A changed head
+or target requires fresh evidence and a new ruling. This is not a consumer
+waiver, an arming decision, or permission to bypass branch protection.
+`cswenor/fleet-review-bot` stays on the
+[Hestia Override route](../../.omp/skills/fleet/SKILL.md#review-overrides).
+
 ### Opt-in native auto-merge publication
 
 Fleet itself remains `publication.mode: manual` unless separately approved.
