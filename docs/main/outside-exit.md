@@ -1,6 +1,40 @@
-# Owner-approved recovery after an outside exit
+# Recover a lane after an outside exit
 
-Never type `/exit` into a log-mode builder by hand. Use [guarded retirement](retire-builders.md#guarded-retirement) while it is live. This procedure is for configured Run-bound Main on the local Linux Orca host, **after** the exact disposable terminal was positively observed to close outside Fleet. It handles completed work only. A missing pane, `UNCONFIRMED`, a disconnect or a Pad status does not establish exit or completion.
+### Vanished-session retirement
+
+From the configured Run-bound Main terminal on the local Linux Orca host:
+
+```sh
+fleet --config CONFIG retire --slot SLOT --launch ID --vanished-session \
+  --evidence 'Why the lane is being released; disposition of outstanding steering'
+```
+
+Add `--pr N` to prove a merge from the exact launch branch and repository
+after launch. Otherwise the exact Pad task must be done/cancelled, or the
+clean checkout must be at the recorded launch base with no remote task branch.
+Keep the lane, Pad task and publication state quiescent; resolve pending or
+ambiguous thread actions first. Do not send input or close a pane.
+
+Fleet checks complete local Orca terminal and worktree rosters and scans
+local `/proc` for the Orca user's processes and open launch-journal files.
+A matching process, an open journal (including a deleted-but-open file),
+a pane present in the slot, or incomplete visibility withholds release.
+Resolve the reported visibility problem; never bypass it based on Pad status.
+
+Fleet records the proof on Pad without changing task status. It preserves
+a local tip not proven published or equal to the launch base under
+`refs/heads/fleet-backup/TASK-N-LAUNCH_ID`. No task branch or file is removed.
+If interrupted, retry the same command with the original evidence and PR.
+An unconfirmed Pad write is only looked up, never sent again.
+
+`FREE` restores capacity, not launch approval. Normal `fleet launch` guards
+still apply. If the old checkout contains unpublished commits, verify the
+recorded backup ref and switch to an up-to-date `main`-based lane branch
+before launching new work; do not reset or delete the task branch.
+
+### Owner-approved recovery after an outside exit
+
+Never type `/exit` into a log-mode builder by hand. Use [guarded retirement](retire-builders.md#guarded-retirement) while it is live and [vanished-session retirement](#vanished-session-retirement) when its automated guards apply. This fallback procedure is for configured Run-bound Main on the local Linux Orca host, **after** the exact disposable terminal was positively observed to close outside Fleet. It handles completed work only. A missing pane, `UNCONFIRMED`, a disconnect or a Pad status does not establish exit or completion.
 
 ## Before either write
 

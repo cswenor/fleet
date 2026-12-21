@@ -159,9 +159,10 @@ Reconcile never types or closes panes. Use its returned sequence. Exit and
 vacancy are separate proofs; missing or conflicting evidence keeps the lane
 occupied. Never retry `launch` or `retire` for another receipt.
 
-Never `/exit` a log-mode builder by hand. Escalate a proven outside exit to
-Main for [owner-approved completed-lane recovery](outside-exit.md). Unknown
-or unfinished lanes stay occupied. Any **owner-approved per-project rollback**
+Never `/exit` a log-mode builder by hand. If the journaled pane vanished,
+use [vanished-session retirement](outside-exit.md#vanished-session-retirement) when its
+guards apply, or [owner-approved outside-exit recovery](outside-exit.md).
+Any **owner-approved per-project rollback**
 must meet the [quiescence and reconciliation barrier](installation.md#rehearse-lane-log-migration-and-rollback)
 before legacy admission resumes. The switch alone does not settle a pending
 action or make legacy files current.

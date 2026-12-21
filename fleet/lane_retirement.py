@@ -1,10 +1,12 @@
 """Guarded retirement of a disposable log-mode launch."""
+from dataclasses import replace
+import json
 from pathlib import Path
 import re
 import sys
 from urllib.parse import urlencode
 
-from . import health, lane_threads, lanelog, legacy_pad, state, steering, threads
+from . import dispatcher, health, lane_threads, lane_vacancy, lanelog, legacy_pad, state, steering, threads
 from .commands import CommandError, gh, json_run, orca
 from .lane_completion import _NO_PR, select_attested_merge, select_attested_no_pr, select_merge
 from .launcher import _exact_tree
@@ -351,8 +353,118 @@ def _abandon(c, lane, slot, attestation):
             'outstanding_steering': outstanding, 'attestation': attestation}
 
 
+def _vanished_checkout(c, lane, slot, pr, pad_status):
+    request = lane.request
+    branch, head = lane_threads._clean_checkout(
+        slot, request['branch'], operation='vanished-session retirement',
+        dirty_error='vanished-session retirement requires clean tracked files; preserve tracked work first',
+    )
+    proof = {'branch': branch, 'head': head, 'pad_status': pad_status}
+    if pr is not None:
+        proof['merge'] = select_merge(c, lane, pr=pr)
+    elif pad_status not in ('done', 'cancelled'):
+        if head != request.get('base_head'):
+            raise ValueError('vanished-session retirement requires Pad done/cancelled, an exact merged PR, '
+                             'or HEAD at the recorded launch base with no remote task branch')
+        if lane_threads._pushed_ref(c, request['repo'], branch, head, repo_id=request['repo_id'],
+                                    allow_absent=True) is not None:
+            raise ValueError('vanished-session retirement requires the remote task branch to be absent '
+                             'when relying on unchanged HEAD')
+        proof['remote_branch_absent'] = True
+    if head != request.get('base_head') and head != proof.get('merge', {}).get('head_sha'):
+        proof['backup_ref'] = f'refs/heads/fleet-backup/{lane.ref}-{lane.launch_id}'
+    return proof
+
+
+def _vanished_pad_note(c, lane, slot, name, attempt, proof, attestation, ids):
+    pad_args = ['pad', '--workspace', c['pad_workspace'], 'item']
+    body = (f'Pad-Ref: {lane.ref}\nFleet Main verified a vanished session for launch {lane.launch_id} '
+            f'(slot {slot}, pane {lane.terminal}, incarnation {lane.incarnation}).\n'
+            'Complete local Orca rosters show the lane vacant; the local process scan found '
+            'no matching live process or open launch journal.\n'
+            f'Proof: {json.dumps(proof, sort_keys=True)}\nMain evidence: {attestation["evidence"]}')
+    receipt = attempt.get('vanished_note')
+    if receipt is None:
+        receipt = attempt['vanished_note'] = {'body': body}
+        state.write(c, name, attempt)
+        try:
+            threads.pad(c, lane.ref, body)
+        except CommandError as exc:
+            raise ValueError('vanished-session Pad write unconfirmed; retry only to look up that comment') from exc
+    if receipt['body'] != body:
+        raise ValueError('vanished-session evidence differs from the journaled Pad note; reconcile before retiring')
+    comments = json_run([*pad_args, 'comments', lane.ref, '--format', 'json'], c['root'])
+    match = next((row['id'] for row in comments if row.get('body') == body and row.get('id')
+                  and legacy_pad.note_matches(row, ids)), None)
+    if not match:
+        raise ValueError('vanished-session Pad note unconfirmed; reconcile it before retiring; do not resend')
+    return match
+
+
+def _retire_vanished(c, log, lane, slot, pr, attestation):
+    operation = 'retire --vanished-session'
+    replay = (lane.phase == 'SETTLED' and lane.last_event == 'settled_outcome'
+              and lane.evidence['proof'].get('source') == lane_vacancy.SOURCE)
+    if ((lane.phase != 'STARTED' and not replay) or lane.accepted_at is None
+            or lane.request.get('run') != attestation['run']):
+        raise ValueError(f'{operation} requires an exact STARTED launch on the configured Run')
+    started = replace(lane, phase='STARTED', seq=lane.seq - 1) if replay else lane
+    name, attempt = lane_threads._read_attempt(c, started)
+    steers = attempt.get('steering', {}).values()
+    if ('park' in attempt or lane_threads._pending_decision(attempt)
+            or (attempt.get('thread_id') and not attempt.get('recorded'))
+            or any(key in attempt and not attempt[key].get('recorded') for key in ('result', 'next_report'))
+            or any(row['status'] != 'sent' for row in steers)):
+        raise ValueError(f'{operation} requires Main to reconcile pending or ambiguous thread actions and PARK')
+    if replay:
+        recorded = lane.evidence['proof']
+        if recorded['attestation'] != attestation or (recorded.get('merge') or {}).get('pr') != pr:
+            raise ValueError('retry vanished-session retirement with the original PR and Main evidence')
+
+    vacancy = lane_vacancy.require(c, slot, lane)
+    ids = legacy_pad.binding(c, lane.request)
+    item = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'show',
+                     lane.ref, '--format', 'json'], c['root'])
+    if legacy_pad.item_ids(item) != ids:
+        raise ValueError(f'{operation} requires the Pad workspace and item recorded at launch')
+    _require_publication_quiescent(c, lane, verified_pr=False)
+    proof = _vanished_checkout(c, started, slot, pr, dispatcher.fields(item).get('status'))
+    if backup := proof.get('backup_ref'):
+        git = lane_threads._inspect_git
+        expected = f'{backup} {proof["head"]} '
+        refs = git(slot, ('for-each-ref', '--format=%(refname) %(objectname) %(symref)', backup)).splitlines()
+        if expected not in refs:
+            git(slot, ('update-ref', '--no-deref', backup, proof['head'], '0' * len(proof['head'])))
+    proof.update(vacancy, outstanding_steering=sorted(row['message_id'] for row in steers
+                                                      if not row.get('acknowledged_at')))
+    pad_comment = _vanished_pad_note(c, lane, slot, name, attempt, proof, attestation, ids)
+    steering._main(c, operation=operation)
+    # Pad and GitHub reads can outlive a local observation. Recheck the checkout
+    # and both vacancy witnesses at the append boundary, without sending input.
+    _, head = lane_threads._clean_checkout(
+        slot, proof['branch'], operation=operation,
+        dirty_error='vanished-session retirement requires clean tracked files; preserve tracked work first',
+    )
+    if head != proof['head']:
+        raise ValueError('vanished-session retirement HEAD changed during Pad recording')
+    vacancy = lane_vacancy.require(c, slot, lane)
+    if not replay:
+        lane = log.append('settled_outcome', {
+            **lanelog._launch_observation(lane),
+            'evidence': {**_exact(lane), 'disposition': 'EXITED',
+                         'proof': {**proof, 'pad_comment': pad_comment, 'attestation': attestation}},
+        }, expected_seq=lane.seq)
+    released = log.append('release', {'launch_id': lane.launch_id, 'shell': {
+        **_exact(lane), 'observed_slot': lane.slot, 'observed_seq': lane.seq,
+        'state': 'WITNESSED-CLOSED', 'proof': vacancy,
+    }}, expected_seq=lane.seq)
+    return {'launch_id': lane.launch_id, 'terminal': lane.terminal, 'phase': released.phase,
+            'seq': released.seq, 'pad_comment': pad_comment,
+            **({'backup_ref': backup, 'head': head} if backup else {})}
+
+
 def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, error_ended=False,
-           abandon_unpublished=False, resume_note=None, evidence=None):
+           abandon_unpublished=False, vanished_session=False, resume_note=None, evidence=None):
     if c.get('lane_log') != 'log':
         raise ValueError('retire is only available in disposable lane_log: log mode')
     if not sys.platform.startswith('linux'):
@@ -362,20 +474,23 @@ def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, e
         raise ValueError('retire --error-ended requires --resume-note')
     if not error_ended and resume_note is not None:
         raise ValueError('retire --resume-note requires --error-ended')
-    if not any((attest_pr is not None, attest_no_pr, error_ended, abandon_unpublished)):
+    special_modes = (attest_pr is not None, attest_no_pr, error_ended, abandon_unpublished, vanished_session)
+    if not any(special_modes):
         if evidence is not None:
-            raise ValueError('retire --evidence requires an attested, error-ended or unpublished retirement')
+            raise ValueError('retire --evidence requires an attested, error-ended, unpublished or vanished retirement')
         actor = steering._main_terminal(c, operation='retire')
     else:
-        if sum((pr is not None, attest_pr is not None, attest_no_pr, error_ended, abandon_unpublished)) != 1:
-            raise ValueError('retire publication, error-ended and unpublished modes are mutually exclusive')
-        operation = 'retire ' + ('--abandon-unpublished' if abandon_unpublished else
+        if sum(special_modes) != 1 or (pr is not None and not vanished_session):
+            raise ValueError('retirement modes are mutually exclusive; only --vanished-session accepts --pr')
+        operation = 'retire ' + ('--vanished-session' if vanished_session else
+                                 '--abandon-unpublished' if abandon_unpublished else
                                  '--error-ended' if error_ended else
                                  '--attest-no-pr' if attest_no_pr else '--attest-pr')
         if evidence is None or not evidence.strip() or len(evidence) > 2000 or not evidence.isprintable():
             raise ValueError(f'{operation} requires one non-empty printable line of evidence (at most 2000 characters)')
         actor = steering._main(c, operation=operation)
-        pr = attest_pr
+        if not vanished_session:
+            pr = attest_pr
         attestation = {'evidence': evidence, 'terminal': actor, 'run': c['coordinator']['run']}
     if slot not in c['builder']['slots'] or str(Path(slot).resolve()) != slot:
         raise ValueError('retire requires the exact canonical configured slot path')
@@ -383,6 +498,10 @@ def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, e
         lane = log.snapshot()
         if not lane.imported or lane.launch_id != launch_id:
             raise ValueError('retire requires the exact current imported launch ID')
+        if vanished_session:
+            if lane.request.get('pty_process') != 'exec-omp' or lane.terminal == actor:
+                raise ValueError('vanished-session retirement requires a disposable builder launch')
+            return _retire_vanished(c, log, lane, slot, pr, attestation)
         if lane.phase not in ('STARTED', 'PARKED'):
             raise ValueError(f'cannot retire launch in {lane.phase}; do not repeat native actions; reconcile required')
         if lane.request.get('pty_process') != 'exec-omp':

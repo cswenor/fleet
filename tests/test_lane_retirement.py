@@ -3,6 +3,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from io import StringIO
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,7 +11,7 @@ import sys
 import time
 from unittest.mock import patch
 
-from fleet import cli, lane_completion, lane_reconcile, lane_retirement, lane_threads, lanelog, launcher, state
+from fleet import cli, lane_completion, lane_reconcile, lane_retirement, lane_threads, lane_vacancy, lanelog, launcher, state
 from fleet.commands import CommandError, run
 
 
@@ -411,6 +412,172 @@ class LaneRetirementTests(unittest.TestCase):
             return None
         self.assertEqual(result, 0, err.getvalue())
         return json.loads(out.getvalue())
+
+    def vanished_checkout(self, *, status='done', at_base=False):
+        git, head, _ = self.unpublished_checkout()
+        # Use the real checkout and Git safety checks, not the precreated error-ended backup.
+        git('update-ref', '-d', 'refs/heads/fleet-backup/TASK-1-launch', head)
+        self.c.update(orca_repo_id='repo')
+        self.c['builder']['max'] = 1
+        self.pad_item['fields'] = {'status': status}
+        if at_base:
+            # Include the base in the persisted reservation before exercising the real CLI.
+            rows = [json.loads(line) for line in self.journal.read_text().splitlines()]
+            rows[1]['payload']['request']['base_head'] = head
+            self.journal.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+        self.roster = {
+            'worktree': ('worktrees', [self.tree | {'hostId': 'local', 'repoId': 'repo', 'isArchived': False}]),
+            'terminal': ('terminals', []),
+        }
+        self.roster_override = {}
+
+        def inventory(_, resource, *args):
+            self.assertEqual(args, ('list', '--environment', 'local', '--limit', '1000'))
+            field, rows = self.roster[resource]
+            return {field: rows, 'totalCount': len(rows), 'truncated': False,
+                    'hostScope': {'hostIds': ['local'], 'omittedHostIds': []}} | self.roster_override.get(resource, {})
+
+        def github(_, *args):
+            if args[1] == 'https://api.github.com/repos/test/project':
+                return {'id': 9, 'full_name': 'test/project'}
+            if args[1] == '--paginate':
+                return [[]]
+            self.assertEqual(args[1], 'graphql')
+            return {'data': {'repository': {'databaseId': 9, 'ref': self.remote['task']}}}
+
+        self.github.side_effect = github
+        self.enterContext(patch.object(lane_threads, 'gh', side_effect=github))
+        self.enterContext(patch.object(lane_vacancy, 'orca', side_effect=inventory))
+        self.proc = Path(self.slot) / 'proc'
+        self.proc.mkdir()
+        (self.proc / 'self').symlink_to(str(os.getpid()))
+        mount = self.proc / str(os.getpid())
+        mount.mkdir()
+        (mount / 'mountinfo').write_text('25 29 0:23 / /proc rw - proc proc rw\n')
+        (mount / 'status').write_text('Uid:\t0\t0\t0\t0\nState:\tZ (zombie)\n')
+        self.enterContext(patch.object(lane_vacancy, 'PROC', self.proc))
+        return git, head
+
+    def vanished_cli(self, *extra, error=None):
+        out, err = StringIO(), StringIO()
+        argv = ['fleet', 'retire', '--slot', self.slot, '--launch', 'launch', '--vanished-session',
+                '--evidence', 'No open actions; preserve local work', *extra]
+        with (patch('fleet.config.load', return_value=self.c), patch.object(sys, 'argv', argv),
+              redirect_stdout(out), redirect_stderr(err)):
+            result = cli.main()
+        if error is not None:
+            self.assertEqual(result, 2, out.getvalue())
+            self.assertIn(error, err.getvalue())
+            return
+        self.assertEqual(result, 0, err.getvalue())
+        return json.loads(out.getvalue())
+
+    def test_vanished_cli_requires_complete_rosters_and_no_pane(self):
+        self.vanished_checkout()
+        before = self.journal.read_bytes()
+        for resource, override in (
+            ('worktree', {'hostScope': {'hostIds': ['local'], 'omittedHostIds': ['other']}}),
+            ('terminal', {'truncated': True}),
+            ('terminal', {'totalCount': 1}),
+        ):
+            with self.subTest(resource=resource, override=override):
+                self.roster_override = {resource: override}
+                self.vanished_cli(error=f'complete local Orca {resource} roster')
+        self.roster_override.clear()
+        panes = self.roster['terminal'][1]
+        panes.append(self.terminal | {'executionHostId': 'local'})
+        self.vanished_cli(error='still present in Orca')
+        self.assertEqual(self.journal.read_bytes(), before)
+        self.assertEqual(self.comments, [])
+        self.assertEqual(self.actions, [])
+
+    def test_vanished_cli_refuses_live_process_deleted_open_file_and_denial(self):
+        self.vanished_checkout()
+        pid = self.proc / '12121'
+        pid.mkdir()
+        uid = os.getuid()
+        (pid / 'status').write_text(f'Uid:\t{uid}\t{uid}\t{uid}\t{uid}\nState:\tS (sleeping)\n')
+        (pid / 'cmdline').write_bytes(b'omp\0--session-id\0uuid\0')
+        (pid / 'environ').touch()
+        (pid / 'fd').mkdir()
+        self.vanished_cli(error='a live launch process')
+        (pid / 'cmdline').write_bytes(b'helper\0')
+        (pid / 'environ').write_bytes(b'ORCA_TERMINAL_HANDLE=pane\0')
+        self.vanished_cli(error='/proc/12121/environ')
+        (pid / 'environ').write_bytes(b'')
+        opened = pid / 'fd' / '3'
+        opened.symlink_to(str(self.session_dir / 'journal.jsonl') + ' (deleted)')
+        self.vanished_cli(error='launch journal is open')
+        opened.unlink()
+        read_bytes = Path.read_bytes
+        for denied in ('environ', 'fd'):
+            def read(path):
+                if denied == 'environ' and path == pid / 'environ':
+                    raise PermissionError
+                return read_bytes(path)
+
+            iterdir = Path.iterdir
+
+            def entries(path):
+                if denied == 'fd' and path == pid / 'fd':
+                    raise PermissionError
+                return iterdir(path)
+
+            with (patch.object(Path, 'read_bytes', read), patch.object(Path, 'iterdir', entries)):
+                self.vanished_cli(error=f'/proc/12121/{denied} is not visible')
+        self.assertEqual((self.fold().phase, self.comments, self.actions), ('STARTED', [], []))
+
+    def test_vanished_cli_preserves_unpublished_tip_and_can_resume_release(self):
+        git, head = self.vanished_checkout(status='cancelled')
+        private = Path(self.slot) / 'untracked.txt'
+        private.write_text('user work')
+        append = lanelog._LockedLog.append
+
+        def interrupt(log, kind, payload, **kw):
+            if kind == 'release':
+                raise OSError('simulated interruption before release')
+            return append(log, kind, payload, **kw)
+
+        with patch.object(lanelog._LockedLog, 'append', interrupt):
+            self.vanished_cli(error='simulated interruption')
+        self.assertEqual(self.fold().phase, 'SETTLED')
+        with self.assertRaisesRegex(ValueError, 'original retire --vanished-session'):
+            lane_reconcile.reconcile(self.c, self.slot, 'launch', self.fold().seq)
+        result = self.vanished_cli()
+        self.assertEqual((result['phase'], result['head']), ('FREE', head))
+        self.assertEqual(git('rev-parse', result['backup_ref']), head)
+        self.assertEqual(git('rev-parse', 'refs/heads/task'), head)
+        self.assertIn(result['backup_ref'], self.comments[0]['body'])
+        self.assertEqual(private.read_text(), 'user work')
+        self.assertEqual(self.actions, [])
+        self.pad_write.assert_called_once()
+        lanes = launcher._lane_admission(self.c, 'TASK-2', self.slot)
+        self.assertEqual(lanes[self.slot].phase, 'FREE')
+
+    def test_vanished_cli_can_use_merge_when_pad_is_open(self):
+        _, head = self.vanished_checkout(status='open')
+        self.merge['head_sha'] = head
+        self.vanished_cli(error='requires Pad done/cancelled')
+        result = self.vanished_cli('--pr', '42')
+        self.assertNotIn('backup_ref', result)
+        self.assertEqual(self.fold().evidence['proof']['merge']['pr'], 42)
+        self.assertEqual(self.actions, [])
+
+    def test_vanished_cli_at_launch_base_requires_remote_absent(self):
+        _, head = self.vanished_checkout(status='open', at_base=True)
+        self.remote['task'] = {'prefix': 'refs/heads/', 'name': 'task', 'target': {'oid': head}}
+        self.vanished_cli(error='requires the remote task branch to be absent')
+        self.remote['task'] = None
+        self.assertEqual(self.vanished_cli()['phase'], 'FREE')
+        self.assertTrue(self.fold().evidence['proof']['remote_branch_absent'])
+
+    def test_vanished_cli_never_reposts_unconfirmed_pad_write(self):
+        self.vanished_checkout()
+        self.pad_write.side_effect = CommandError('lost Pad response')
+        self.vanished_cli(error='Pad write unconfirmed')
+        self.vanished_cli(error='Pad note unconfirmed')
+        self.assertEqual((self.fold().phase, self.actions), ('STARTED', []))
+        self.pad_write.assert_called_once()
 
     def test_abandon_cli_releases_legacy_launch_and_preserves_task_and_files(self):
         git, head, main = self.unpublished_checkout()

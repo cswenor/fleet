@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import sys
 
-from . import health, lane_retirement, lane_threads, lanelog
+from . import health, lane_retirement, lane_threads, lane_vacancy, lanelog
 from .launcher import _exact_tree, _observe_startup
 from .restart import _foreground
 
@@ -62,6 +62,8 @@ def reconcile(c, slot, launch_id, seq):
             raise ValueError('reconciliation requires a disposable create-only exec-OMP launch')
         if lane.phase == 'STARTED':
             lane_threads.require_no_pending_park(c, lane)
+        if lane.phase == 'SETTLED' and lane.evidence['proof'].get('source') == lane_vacancy.SOURCE:
+            raise ValueError('resume this settlement with the original retire --vanished-session command')
         if lane.phase == 'SETTLED' and lane.evidence['proof'].get('source') == _OUTSIDE_EXIT_SOURCE:
             raise ValueError('reconcile withheld for an outside-exit settlement; refresh the owner-approved '
                              'checklist and resume release with the reference script: '

@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-678:** [Vanished-session retirement](main/outside-exit.md#vanished-session-retirement)
+lets Run-bound Main free a lane only after complete local Orca and process
+proof, task or publication evidence, and a Pad record. Unpublished tips are
+backed up without changing the checkout. Main owns Clear Intent rollout.
+
 **TASK-677:** The log-mode supervisor reports [persistent unavailable lanes](main/supervisor-health.md#health-signals-and-wake-delivery)
 to Main and, if configured, the escalation Run. Notices do not change lane
 state or authorize recovery. Rollout is Main-owned.

@@ -58,8 +58,10 @@ def main():
                     help='Run-bound Main retires a proven terminal error; requires --resume-note and --evidence')
     pr.add_argument('--abandon-unpublished', action='store_true',
                     help='Run-bound Main retires an idle unpublished launch under an owner hold; requires --evidence')
+    p.add_argument('--vanished-session', action='store_true',
+                   help='Run-bound Main frees a proven vacant lane; requires --evidence, accepts --pr')
     p.add_argument('--resume-note', help='exact Pad resume comment ID for --error-ended')
-    p.add_argument('--evidence', help='non-secret evidence for attested, error-ended or unpublished retirement')
+    p.add_argument('--evidence', help='non-secret evidence for attested, error-ended, unpublished or vanished retirement')
     p = sub.add_parser('restart', description='A merge-based same-ref restart requires a Pad comment '
                        'starting with "TASK-N handoff: Next-Action: <action>" after the merge.')
     p.add_argument('ref')
@@ -292,7 +294,8 @@ def main():
             print(json.dumps(retire(c, args.slot, args.launch_id, pr=args.pr,
                                     attest_pr=args.attest_pr, attest_no_pr=args.attest_no_pr,
                                     error_ended=args.error_ended, resume_note=args.resume_note,
-                                    abandon_unpublished=args.abandon_unpublished, evidence=args.evidence), indent=2))
+                                    abandon_unpublished=args.abandon_unpublished,
+                                    vanished_session=args.vanished_session, evidence=args.evidence), indent=2))
             return 0
         if args.command == 'review-bot':
             if args.review_bot_command == 'init':
