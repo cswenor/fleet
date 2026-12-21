@@ -756,7 +756,12 @@ verifies the configured repository's `watch-pr` prerequisites:
 - If no App is configured, stock credentials must successfully look up the
   repository ID and the supervisor must continuously refresh matching snapshots.
   A one-shot observation is not enough.
-If neither case holds, brief investigation only; do not open a PR.
+For an [explicit external repository](../main/github-watch.md#watch-a-pr-in-another-repository),
+verify that repository's ID with the configured App if present, otherwise stock
+`gh`, and keep `fleet watch-pr N --repo OWNER/REPO` armed with the same `--repo`
+on each re-arm. External watches read directly and do not require supervisor
+snapshots. If the applicable prerequisite is not met, brief investigation only;
+do not open a PR.
 Fleet's [explicit Review Bot exception](../main/launch-builders.md#review-bot-tasks-from-a-fleet-lane)
 does not use this repository's watch or snapshots for the external PR.
 Each configured slot is folded under its existing lease; logs are not created,

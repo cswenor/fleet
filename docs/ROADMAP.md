@@ -134,6 +134,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-679:** Disposable builder prompts distinguish the [external PR watch prerequisite](design/lane-event-log.md#disposable-supervisor-projection)
+from the configured repository's snapshot rule. Watch behavior and publication
+gates are unchanged.
+
 **TASK-677:** The log-mode supervisor reports [persistent unavailable lanes](main/supervisor-health.md#health-signals-and-wake-delivery)
 to Main and, if configured, the escalation Run. Notices do not change lane
 state or authorize recovery. Rollout is Main-owned.
