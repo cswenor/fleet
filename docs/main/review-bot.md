@@ -241,9 +241,8 @@ explicitly leaves target paths unverified.
 | `broker_env_file` | `OMP_AUTH_BROKER_TOKEN` only |
 | `gateway_env_file` | Both runtime bearer tokens only |
 
-On supported bot releases, `REVIEW_MAX_TIME_SECONDS` accepts decimal integers
-`600`–`1800`; omit it to keep the 600-second default. `deploy --apply` validates
-it; `--dry-run` does not read environment files.
+On supported releases, `deploy --apply` validates `REVIEW_MAX_TIME_SECONDS`:
+decimal `600`–`1800` (default `600`). Dry-run does not read environment files.
 
 Runtime tokens must agree across services. Control Review credentials must match
 the verified App file. Builder credentials never enter any service; only the
@@ -257,6 +256,9 @@ fleet --config /absolute/private/project.yml review-bot deploy --dry-run
 fleet --config /absolute/private/project.yml review-bot deploy --apply
 fleet --config /absolute/private/project.yml review-bot status
 ```
+
+[Image cleanup](review-bot-images.md) previews candidates and prunes only after
+healthy apply, preserving rollback images.
 
 Rollout order, with separate owner/Main authorization:
 1. Deploy `mode: advisory` and verify status.

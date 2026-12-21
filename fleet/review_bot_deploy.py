@@ -19,6 +19,9 @@ from .review_bot_ruleset import verify_live_ruleset
 
 SERVICES = ('control', 'runner', 'broker', 'gateway')
 _LIMIT = 1024 * 1024
+_BOT_IMAGE = 'ghcr.io/cswenor/fleet-review-bot'
+_IMAGE_ID = re.compile(r'sha256:[0-9a-f]{64}')
+_CONTAINER_ID = re.compile(r'[0-9a-f]{64}')
 
 # Kernel bind roots retain source identity when Docker dereferences host symlinks.
 # Include nested mounts: a vault submount inside reviewed work is also unsafe.
@@ -252,6 +255,77 @@ process.exitCode = valid ? 0 : 1;
         raise ValueError('target-host private directories or read-only runner configuration are unsafe')
 
 
+def _container_images(context, project=None):
+    args = ['container', 'ls', '--all', '--quiet', '--no-trunc']
+    if project is not None:
+        args += ['--filter', 'label=com.docker.compose.project=' + project]
+    containers = docker(context, args).split()
+    if not containers:
+        return set()
+    if not all(_CONTAINER_ID.fullmatch(item) for item in containers):
+        raise ValueError('invalid Docker container inventory')
+    images = docker(context, ['container', 'inspect', '--format', '{{.Image}}', *containers]).split()
+    if len(images) != len(containers) or not all(_IMAGE_ID.fullmatch(item) for item in images):
+        raise ValueError('invalid Docker container image inventory')
+    return set(images)
+
+
+def _rollback_tag(context, project, pin):
+    previous = _container_images(context, project)
+    if not previous:
+        return
+    if len(previous) != 1:
+        raise ValueError('previous deployment has mixed images')
+    image_id, = previous
+    wanted = docker(context, ['image', 'inspect', '--format', '{{.Id}}', pin]).strip()
+    if not _IMAGE_ID.fullmatch(wanted):
+        raise ValueError('invalid pinned image identity')
+    if wanted == image_id:
+        # A same-image redeploy must not replace the previous release's tag.
+        return
+    refs = json.loads(docker(context, ['image', 'inspect', '--format',
+                                      '{"tags":{{json .RepoTags}},"digests":{{json .RepoDigests}}}', image_id]))
+    if (not isinstance(refs, dict) or set(refs) != {'tags', 'digests'}
+            or any(items is not None and (not isinstance(items, list)
+                   or not all(isinstance(ref, str) for ref in items)) for items in refs.values())):
+        raise ValueError('invalid Docker image references')
+    if (any(ref.startswith(_BOT_IMAGE + ':') for ref in refs['tags'] or [])
+            or any(ref.startswith(_BOT_IMAGE + '@') for ref in refs['digests'] or [])):
+        docker(context, ['image', 'tag', image_id, _BOT_IMAGE + ':rollback-' + project])
+
+
+def _prune_images(context, pin, *, apply):
+    protected = _container_images(context)
+    candidates = set()
+    inventory = docker(context, ['image', 'ls', '--all', '--digests', '--no-trunc', '--format',
+                                 '{{.ID}} {{.Repository}} {{.Tag}} {{.Digest}}'])
+    for row in inventory.splitlines():
+        image_id, repo, tag, digest = row.split()
+        if not _IMAGE_ID.fullmatch(image_id):
+            raise ValueError('invalid Docker image inventory')
+        if repo == _BOT_IMAGE:
+            candidates.add(image_id)
+            if 'rollback' in tag.lower() or repo + '@' + digest == pin:
+                protected.add(image_id)
+        elif repo != '<none>':
+            # Don't delete an ID that also has a reference in another repository.
+            protected.add(image_id)
+    candidates = sorted(candidates - protected)
+    result = {'candidates': candidates}
+    if apply:
+        result.update(removed=[], unconfirmed=[])
+        for image_id in candidates:
+            try:
+                # The daemon rechecks running and stopped containers. Never
+                # force deletion or let Docker prune parents from other repos.
+                output = docker(context, ['image', 'rm', '--no-prune', image_id])
+            except ValueError:
+                output = ''
+            key = 'removed' if 'Deleted: ' + image_id in output.splitlines() else 'unconfirmed'
+            result[key].append(image_id)
+    return result
+
+
 def deploy(c, *, apply=False, github=None):
     result = plan(c)
     bot = c.get('review_bot', {})
@@ -262,11 +336,18 @@ def deploy(c, *, apply=False, github=None):
             result['protection'] = verify_live_ruleset(c, github)
         except ValueError as exc:
             result['blockers'].append('approve deployment blocked: ' + str(exc))
+    pin = (bot.get('source') or {}).get('image', '')
+    context = deployment.get('docker_context')
+    cleanup = bool(context and pin.startswith(_BOT_IMAGE + '@'))
     if not apply:
+        if cleanup:
+            try:
+                result['image_cleanup'] = _prune_images(context, pin, apply=False)
+            except ValueError:
+                result['image_cleanup'] = {'skipped': 'Docker image or container inventory unavailable'}
         return result
     if result['blockers']:
         raise ValueError('deployment prerequisites incomplete: ' + '; '.join(result['blockers']))
-    context = deployment['docker_context']
     # Context inspection is projected: never read TLS material or arbitrary metadata.
     endpoint = docker(context, ['context', 'inspect', context, '--format', '{{.Endpoints.docker.Host}}']).strip()
     if not endpoint.startswith(('unix://', 'ssh://')):
@@ -325,11 +406,28 @@ def deploy(c, *, apply=False, github=None):
         if isinstance(value, list):
             return [literal(item) for item in value]
         return value
+    project = project_name(c)
+    args = ['compose', '--project-name', project, '--file', '-', 'up', '--detach', '--pull', 'never']
+    if cleanup:
+        args += ['--wait', '--wait-timeout', '90']
+        try:
+            _rollback_tag(context, project, pin)
+        except ValueError:
+            result['image_cleanup'] = {'skipped': 'previous deployment image could not be preserved'}
     # Compose reads private JSON over stdin; no secret files, argv or logs are emitted.
     if result['mode'] == 'approve':
         result['protection'] = verify_live_ruleset(c, github)
-    docker(context, ['compose', '--project-name', project_name(c), '--file', '-', 'up', '--detach', '--pull', 'never'],
-           input=json.dumps(literal(compose)))
+    docker(context, args, input=json.dumps(literal(compose)))
     result.update(apply=True, deployed=True, target_paths_verified=True)
+    if cleanup and 'image_cleanup' not in result:
+        from .review_bot_status import status
+        observed = status(c, github=github)
+        if observed['healthy']:
+            try:
+                result['image_cleanup'] = _prune_images(context, pin, apply=True)
+            except ValueError:
+                result['image_cleanup'] = {'skipped': 'Docker image or container inventory unavailable'}
+        else:
+            result['image_cleanup'] = {'skipped': 'review-bot status is not healthy'}
     result['prerequisites'].append('Deployment requested; use status for observed runtime readiness.')
     return result
