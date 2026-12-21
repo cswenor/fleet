@@ -1347,8 +1347,10 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False,
         pr_option = ' [--pr N]' if logged else ''
         log_instructions = (
             'Disposable log mode: if thread open reports a busy slot, retry at the next bounded checkpoint; do not work until open succeeds. '
-            'Main verifies watch-pr prerequisites before assigning disposable PR work. If github.read_auth is configured, its App must resolve and successfully look up the repository ID; snapshots cannot substitute for that lookup. '
-            'Without a configured App, require successful stock repository-ID lookup and continuously refreshed matching supervisor snapshots. Otherwise do investigation only; do not open a PR. '
+            'Main verifies watch-pr prerequisites before assigning disposable PR work. For a PR in the configured repository, if github.read_auth is configured, its App must resolve and successfully look up the repository ID; snapshots cannot substitute for that lookup. '
+            'Without a configured App, require successful stock repository-ID lookup and continuously refreshed matching supervisor snapshots. '
+            'For a PR in an explicitly selected external repository, satisfy the prerequisite without supervisor snapshots by successfully looking up that repository ID (using the configured App if present, otherwise stock gh) and keeping fleet watch-pr N --repo OWNER/REPO armed with the same --repo on every re-arm. '
+            'If the applicable prerequisite is not met, do investigation only; do not open a PR. '
             'For merged work pass --pr N with ready or needs-next; omit it only for Pad-done investigation completion. '
             f'For ready, the handoff must begin "{ref} handoff: Next-Action:" at least 60 seconds after the merge or investigation handoff boundary. '
             f'For PARK, start the resume note with "{ref} resume: Next-Action:" and run parked without first settling a result. '

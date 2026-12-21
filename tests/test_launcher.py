@@ -434,8 +434,17 @@ class RestartTests(unittest.TestCase):
         # A conflicting legacy file must not even be opened.
         legacy = Path(self.c['_state']) / 'launches.json'
         legacy.write_bytes(b'not valid JSON')
-        with patch.object(self, 'orca', side_effect=self._native_logged_start):
+        with patch.object(self, 'orca', side_effect=self._native_logged_start) as native:
             receipt = self.launch(automatic=True)
+        create = next(call.args for call in native.call_args_list if call.args[1:3] == ('terminal', 'create'))
+        argv = shlex.split(create[create.index('--command') + 1])
+        prompt = Path(argv[-1].removeprefix('@')).read_text()
+        self.assertIn('For a PR in the configured repository, if github.read_auth is configured', prompt)
+        self.assertIn('successful stock repository-ID lookup and continuously refreshed matching supervisor snapshots', prompt)
+        self.assertIn('without supervisor snapshots by successfully looking up that repository ID', prompt)
+        self.assertIn('using the configured App if present, otherwise stock gh', prompt)
+        self.assertIn('fleet watch-pr N --repo OWNER/REPO armed with the same --repo on every re-arm', prompt)
+        self.assertIn('If the applicable prerequisite is not met, do investigation only; do not open a PR.', prompt)
         self.assertEqual(self.sent, [])
         self.assertEqual(self.created, 1)
         self.assertEqual(receipt['terminal'], 'new-terminal')
