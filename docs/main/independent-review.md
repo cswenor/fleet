@@ -200,12 +200,14 @@ later overlays overriding it. Project adoption copies this overlay unchanged wit
 the [Fleet workflow skill](../../.omp/skills/fleet/SKILL.md); use the README onboarding
 checklist and retain fresh project-local discovery evidence.
 
-The Python wrapper writes and prints the private `review-receipt.json` path
-beside `diff.patch` after omp exits, even if the Python executable disappears.
-Rerun if no receipt is written. Main checks its exit code, verdict, session
-ID and JSONL path, artifact paths and hashes, and diff file count. Require
-`policy.coverage_complete` (successful raw reads of every policy line) and
-`live_pr_matches` (live PR URL, branch and head) both true.
+The wrapper prints the private `review-receipt.json` path beside `diff.patch`
+after omp exits, even if Python disappears. Missing receipt: rerun. Main
+checks exit code, verdict, session ID and JSONL, artifact paths and hashes,
+diff count, and `policy.coverage_complete` (successful raw reads of every
+policy line). For ordinary acceptance require `live_pr_matches: true`.
+For a [Fleet waiver](auto-merge.md#fleet-main-waiver), the wrapper leaves
+`live_pr_matches` null on `WITHHOLD`; require Main's live PR recheck below
+to match instead. Do not edit the receipt.
 Read the recorded model/thinking events:
 `model_change` must name `openai-codex/gpt-6.2-sol` with no fallback, and
 `thinking_level_change` must be `medium`. Inspect the cited session JSONL
@@ -228,11 +230,10 @@ head with it and obtain a fresh review before GO, even if the SHA or listed
 invariants did not change. Fleet requires local independent review on every
 PR, including docs-only. Under the current policy, `PASS` with advisory
 FOLLOW-UP satisfies gate one without a Pad filing requirement. For older pinned
-policy, use its verdict rules. GO also checks the project's current
-`review.accepted_verdicts` if set. If Main narrows it, notify in-flight builders;
-their launch prompts do not update. The only Fleet exception for a completed
-`WITHHOLD` is the [owner-bound Fleet Main waiver](auto-merge.md#fleet-main-waiver);
-keep the actual verdict. A Fleet manual verdict cannot authorize arming.
+policy, use its verdict rules. Ordinary GO checks `review.accepted_verdicts`
+if set. If narrowed, notify in-flight builders; their launch prompts do not
+update. The separate [Fleet Main waiver](auto-merge.md#fleet-main-waiver) keeps
+the actual `WITHHOLD` verdict. A Fleet manual verdict cannot authorize arming.
 
 Before accepting a verdict, match the intended repository, PR number and
 head to the private directory name and `review-input.json` written before omp.

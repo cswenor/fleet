@@ -75,8 +75,9 @@ cross-user exposure, data loss or corruption, broken core acceptance (including
 false approval), or broken build/CI.
 
 Record the PR, head, target tip, session, actual verdict and round, exact-head
-CI link, and each waived finding with its rationale and Pad backlog ref on both
-the PR and assigned Pad task before issuing GO. Keep `WITHHOLD` in the receipt.
+CI link, the live PR identity recheck (the wrapper does not run it for
+`WITHHOLD`), and each waived finding with its rationale and Pad backlog ref on
+both the PR and assigned Pad task before issuing GO. Keep the receipt unmodified.
 Main and builder still use the same live base/head guard above. A changed head
 or target requires fresh evidence and a new ruling. This is not a consumer
 waiver, an arming decision, or permission to bypass branch protection.
