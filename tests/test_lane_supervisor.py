@@ -63,7 +63,7 @@ class LaneSupervisorTests(unittest.TestCase):
     def run_cli(self, *args):
         def native(_, group, verb, *rest, **kwargs):
             if (group, verb) == ('terminal', 'read'):
-                tail = self.screens[rest[1]]
+                tail = self.screens.get(rest[1], [])
                 if callback := self.on_screen_read:
                     self.on_screen_read = None
                     tail = tail.copy()
@@ -114,15 +114,17 @@ class LaneSupervisorTests(unittest.TestCase):
         after = {p.name: p.read_bytes() for p in self.directory.iterdir()}
         after.pop('snapshot.json')
         before.pop('snapshot.json', None)
+        before.pop('unavailable-notifications.json', None)
+        after.pop('unavailable-notifications.json', None)
         before.setdefault('supervisor.lock', b'')
         self.assertEqual(after, before)
         return view
 
-    def dispatch(self, *, accepted=False, task=False):
+    def dispatch(self, *, accepted=False, task=False, journal_dir='/journal'):
         with lanelog.locked(self.c, self.a, existing=True) as log:
             reserved = log.append('reserve', {'launch_id': 'L', 'ref': 'TASK-1',
                                   'session_id': 'S', 'request': {'argv': ['omp', '--session-id', 'S'],
-                                  'journal_dir': '/journal', 'authority': {'id': 'approved'},
+                                  'journal_dir': journal_dir, 'authority': {'id': 'approved'},
                                   'branch': 'task-1-builder', 'worktree': 'left',
                                   **({'run': self.run_id, 'repo_id': self.github['repo_id']} if task else {}),
                                   }}, expected_seq=1)
@@ -764,7 +766,7 @@ class LaneSupervisorTests(unittest.TestCase):
             self.assertNotEqual(state.read(self.c, 'snapshot'), last_snapshot)
 
         after = {p.name: p.read_bytes() for p in self.directory.iterdir()}
-        for name in ('snapshot.json', 'snapshot-push.json', 'supervisor.lock'):
+        for name in ('snapshot.json', 'snapshot-push.json', 'supervisor.lock', 'unavailable-notifications.json'):
             after.pop(name)
         self.assertEqual(after, before)
 
@@ -824,12 +826,14 @@ class LaneSupervisorTests(unittest.TestCase):
         self.observe()
         self.assertEqual([pr['number'] for pr in state.read(self.c, 'snapshot')['orphan_prs']], [11, 12])
 
-    def stall_lane(self, *, recorded=True):
-        self.dispatch(accepted=True, task=True)
+    def stall_lane(self, *, recorded=True, journal=None):
+        self.dispatch(accepted=True, task=True, journal_dir=str(journal.parent) if journal else '/journal')
         with lanelog.locked(self.c, self.a, existing=True) as log:
             lane = log.snapshot()
-            lane = log.append('started', {**lanelog._launch_observation(lane),
-                              'proof': {'source': 'omp_session_header', 'session_id': lane.session_id}},
+            proof = {'source': 'omp_session_header', 'session_id': lane.session_id}
+            if journal:
+                proof['journal'] = journal.name
+            lane = log.append('started', {**lanelog._launch_observation(lane), 'proof': proof},
                               expected_seq=lane.seq)
             name, attempt = lane_threads._read_attempt(self.c, lane)
             state.write(self.c, name, {**attempt, 'thread_id': 'fleet-test', 'recorded': recorded})
@@ -845,6 +849,116 @@ class LaneSupervisorTests(unittest.TestCase):
         code, out, err = self.run_cli('serve', '--once', '--no-deliver')
         self.assertEqual(code, 0, err)
         return json.loads(out)['delivery_failures']
+
+    def test_unavailable_pane_grace_dedup_escalation_and_recovery(self):
+        lane = self.stall_lane(recorded=False)
+        pane = self.terminals.pop()
+        now = lane.last_event_at + 100
+        messages = []
+        log = state.directory(self.c) / (lane.slot + '.jsonl')
+        committed = log.read_bytes()
+
+        def request(_, verb, *argv, before_submit, **_kwargs):
+            self.assertEqual(verb, 'send')
+            before_submit()
+            messages.append(dict(zip(argv[::2], argv[1::2])))
+            return {'message': {'id': f'msg_{len(messages)}'}}
+
+        def tick(seconds=0):
+            nonlocal now
+            now += seconds
+            self.assertEqual(self.serve_stalls(), [])
+
+        with patch.object(mailbox, 'request', side_effect=request), \
+                patch.object(stall_notices.time, 'time', side_effect=lambda: now):
+            tick()
+            tick(899)
+            self.assertEqual(messages, [])
+            tick(1)
+            notice, = messages
+            self.assertEqual((notice['--type'], notice['--to'], notice['--subject']),
+                             ('status', 'run:run-scratch', 'Unavailable: owner/scratch left TASK-1'))
+            self.assertIn('Phase: UNAVAILABLE (journal: STARTED)\n'
+                          'Reason: journaled Orca pane missing from inventory\n'
+                          'Launch: L\nLast event age: 1000s', notice['--body'])
+            tick(1799)
+            self.assertEqual(len(messages), 1)
+            tick(1)
+            tick()
+            self.assertEqual([(m['--type'], m['--to']) for m in messages],
+                             [('status', 'run:run-scratch'), ('question', 'run:run_escalation')])
+            self.terminals.append(pane)
+            tick()
+            self.terminals.clear()
+            tick()
+            tick(899)
+            self.assertEqual(len(messages), 2)
+            tick(1)
+            self.assertEqual([m['--type'] for m in messages], ['status', 'question', 'status'])
+        self.assertEqual(log.read_bytes(), committed)
+
+    def test_started_session_loss_and_changed_reason_get_distinct_grace_periods(self):
+        journal = Path(self.a) / 'startup_S.jsonl'
+        journal.touch()
+        lane = self.stall_lane(recorded=False, journal=journal)
+        self.c['builder']['unavailable_notify_seconds'] = 5
+        now = lane.last_event_at + 10
+        messages = []
+
+        def request(_, verb, *argv, before_submit, **_kwargs):
+            self.assertEqual(verb, 'send')
+            before_submit()
+            messages.append(dict(zip(argv[::2], argv[1::2])))
+            return {'message': {'id': f'msg_{len(messages)}'}}
+
+        def tick(seconds=0):
+            nonlocal now
+            now += seconds
+            self.assertEqual(self.serve_stalls(), [])
+
+        with patch.object(mailbox, 'request', side_effect=request), \
+                patch.object(stall_notices.time, 'time', side_effect=lambda: now):
+            tick()
+            self.screens['pane'] = ['bash-5.3$']
+            tick()
+            tick(4)
+            self.assertEqual(messages, [])
+            tick(1)
+            notice, = messages
+            self.assertIn('Phase: STARTED\nReason: journaled OMP session no longer at the pane',
+                          notice['--body'])
+            journal.unlink()
+            tick(1800)  # Do not escalate the old reason or backdate the new one.
+            tick(4)
+            self.assertEqual(len(messages), 1)
+            tick(1)
+            self.assertEqual([m['--type'] for m in messages], ['status', 'status'])
+            self.assertIn('Phase: STARTED\nReason: journaled OMP session log missing',
+                          messages[-1]['--body'])
+
+    def test_unavailable_notice_with_no_readable_fold_has_unknown_launch_and_age(self):
+        path = state.directory(self.c) / (state.slot_key(self.a) + '.jsonl')
+        path.unlink()
+        self.c['builder']['unavailable_notify_seconds'] = 1
+        now = time.time()
+
+        def request(_, verb, *argv, before_submit, **_kwargs):
+            self.assertEqual(verb, 'send')
+            before_submit()
+            return {'message': {'id': 'msg_ok'}}
+
+        with patch.object(mailbox, 'request', side_effect=request) as native, \
+                patch.object(stall_notices.time, 'time', side_effect=lambda: now):
+            self.assertEqual(self.serve_stalls(), [])
+            native.assert_not_called()
+            now += 1
+            self.assertEqual(self.serve_stalls(), [])
+            now += 1800
+            self.assertEqual(self.serve_stalls(), [])
+            native.assert_called_once()
+            self.assertIn('Unavailable: owner/scratch left unknown task', native.call_args.args)
+            self.assertIn('Launch: unknown\nLast event age: unknown', native.call_args.args[-1])
+        self.assertFalse(path.exists())
 
     def test_stall_notices_on_real_cli_path_with_simulated_lane(self):
         lane = self.stall_lane()
@@ -1088,7 +1202,7 @@ class LaneSupervisorTests(unittest.TestCase):
 
         with patch.object(mailbox, 'request', side_effect=request), \
                 patch.object(stall_notices.time, 'time', side_effect=lambda: now):
-            self.assertEqual(self.serve_stalls(), ['TASK-1 stall observation or notice unavailable'])
+            self.assertEqual(self.serve_stalls(), ['TASK-1 lane observation or notice unavailable'])
             self.assertEqual(self.serve_stalls(), [])
             completed = True
             now += 30
@@ -1129,7 +1243,7 @@ class LaneSupervisorTests(unittest.TestCase):
             raise CommandError('lost reply')
 
         with patch.object(mailbox, 'request', side_effect=lost) as send:
-            self.assertEqual(self.serve_stalls(), ['TASK-1 stall observation or notice unavailable'])
+            self.assertEqual(self.serve_stalls(), ['TASK-1 lane observation or notice unavailable'])
             self.assertEqual(self.serve_stalls(), [])
         send.assert_called_once()
 

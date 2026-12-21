@@ -41,6 +41,7 @@ builder:
   stall_minutes: 60
   stall_after_ci_minutes: 20
   stall_notify_seconds: 600
+  unavailable_notify_seconds: 900
   footer: |
     Self-publish small PRs and resolve task-caused CI failures.
     While you own an open PR, MUST keep fleet watch-pr PR armed as an async
@@ -95,7 +96,7 @@ disk:
 coordinator:
   terminal: term_replace
   run: run_replace
-  # Optional Run for persistent stalls; omit to notify Main only.
+  # Optional Run for persistent stalls or unavailable lanes; omit to notify Main only.
   # escalation_run: run_replace
   escalate_after_seconds: 1800
   # Main-owned scratch paths only; absolute fnmatch globs, [] by default.

@@ -41,6 +41,7 @@ class Snapshot:
     accepted_at: float | None = None
     dispatch_intent_at: float | None = None
     cutover_pad_workspace: str | None = None
+    last_event_at: float | None = None
 
     @property
     def imported(self):
@@ -249,6 +250,7 @@ def _apply(current, event):
         raise LaneLogError('invalid event timestamp') from exc
     if stamp.utcoffset() != timedelta(0):
         raise LaneLogError('event timestamp must be UTC')
+    event_at = stamp.timestamp()
     kind = event['type']
     if not isinstance(kind, str) or kind not in _TRANSITIONS:
         raise LaneLogError('unknown event type')
@@ -328,7 +330,8 @@ def _apply(current, event):
                 or not isinstance(evidence.get('proof'), dict) or not evidence['proof']):
             raise LaneLogError('legacy native input requires a settled disposition and proof')
         _validate_import_resolution(current, evidence, slot)
-        return replace(current, seq=seq, phase=destination, input_resolution=evidence, last_event=kind)
+        return replace(current, seq=seq, phase=destination, input_resolution=evidence,
+                       last_event=kind, last_event_at=event_at)
     if kind in ('settled_outcome', 'reconcile_retirement_aborted'):
         evidence = payload['evidence']
         _validate_exact(current, evidence)
@@ -394,23 +397,25 @@ def _apply(current, event):
                         evidence=current.evidence if kind == 'release' else payload.get('evidence'),
                         shell=payload.get('shell'), park=park, released_completion=released_completion,
                         released_merge_attempt=released_merge_attempt,
-                        last_event=kind, origin=origin, cutover_pad_workspace=cutover_pad_workspace)
+                        last_event=kind, last_event_at=event_at, origin=origin,
+                        cutover_pad_workspace=cutover_pad_workspace)
 
     if kind == 'reserve':
         return Snapshot(seq, slot=slot, phase=destination, park=park, released_completion=released_completion,
                         released_merge_attempt=released_merge_attempt,
-                        last_event=kind, origin=origin, cutover_pad_workspace=cutover_pad_workspace, **payload)
+                        last_event=kind, last_event_at=event_at, origin=origin,
+                        cutover_pad_workspace=cutover_pad_workspace, **payload)
     changes = {key: value for key, value in payload.items()
                if key != 'resume_note' and not key.startswith('observed_')}
     changes.update(
         seq=seq, slot=slot, phase=destination or current.retiring_from, park=park, last_event=kind, origin=origin,
-        released_completion=released_completion,
+        released_completion=released_completion, last_event_at=event_at,
         intent=payload.get('intent'), retiring_from=current.phase if destination == 'RETIRING' else None,
     )
     if kind == 'dispatch_intent':
-        changes['dispatch_intent_at'] = stamp.timestamp()
+        changes['dispatch_intent_at'] = event_at
     if kind in ('dispatch_accepted', 'reconcile_dispatch_accepted'):
-        accepted_at = stamp.timestamp()
+        accepted_at = event_at
         if (kind == 'reconcile_dispatch_accepted' and current.intent['mode'] == 'create'
                 and current.request.get('pty_process') == 'exec-omp'):
             try:
