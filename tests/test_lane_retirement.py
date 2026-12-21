@@ -531,6 +531,32 @@ class LaneRetirementTests(unittest.TestCase):
                 self.vanished_cli(error=f'/proc/12121/{denied} is not visible')
         self.assertEqual((self.fold().phase, self.comments, self.actions), ('STARTED', [], []))
 
+    def test_vanished_cli_refuses_zombie_leader_with_live_sibling(self):
+        self.vanished_checkout()
+        pid = self.proc / '12121'
+        pid.mkdir()
+        uid = os.getuid()
+        (pid / 'status').write_text(f'Uid:\t{uid}\t{uid}\t{uid}\t{uid}\nState:\tZ (zombie)\nThreads:\t2\n')
+        sibling_fd = pid / 'task' / '12122' / 'fd'
+        sibling_fd.mkdir(parents=True)
+        (sibling_fd / '3').symlink_to(self.session_dir / 'journal.jsonl')
+        self.vanished_cli(error='without proof that no sibling threads remain')
+        self.assertEqual((self.fold().phase, self.comments, self.actions), ('STARTED', [], []))
+
+    def test_vanished_cli_revalidates_task_reopened_during_pad_write(self):
+        git, head = self.vanished_checkout()
+        post = self.pad_write.side_effect
+
+        def reopen(*args):
+            post(*args)
+            self.pad_item['fields']['status'] = 'open'
+
+        self.pad_write.side_effect = reopen
+        self.vanished_cli(error='requires Pad done/cancelled')
+        self.assertEqual((self.fold().phase, self.actions), ('STARTED', []))
+        self.assertEqual(git('rev-parse', 'refs/heads/fleet-backup/TASK-1-launch'), head)
+        self.pad_write.assert_called_once()
+
     def test_vanished_cli_preserves_unpublished_tip_and_can_resume_release(self):
         git, head = self.vanished_checkout(status='cancelled')
         private = Path(self.slot) / 'untracked.txt'

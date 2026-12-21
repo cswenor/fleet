@@ -353,6 +353,31 @@ def _abandon(c, lane, slot, attestation):
             'outstanding_steering': outstanding, 'attestation': attestation}
 
 
+def _vanished_pad_status(c, lane, ids):
+    item = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'show',
+                     lane.ref, '--format', 'json'], c['root'])
+    if legacy_pad.item_ids(item) != ids:
+        raise ValueError('vanished-session retirement requires the Pad workspace and item recorded at launch')
+    return dispatcher.fields(item).get('status')
+
+
+def _vanished_unmerged_basis(c, lane, proof, pad_status):
+    proof['pad_status'] = pad_status
+    proof.pop('remote_branch_absent', None)
+    if pad_status in ('done', 'cancelled'):
+        return
+    request = lane.request
+    head = proof['head']
+    if head != request.get('base_head'):
+        raise ValueError('vanished-session retirement requires Pad done/cancelled, an exact merged PR, '
+                         'or HEAD at the recorded launch base with no remote task branch')
+    if lane_threads._pushed_ref(c, request['repo'], proof['branch'], head, repo_id=request['repo_id'],
+                                allow_absent=True) is not None:
+        raise ValueError('vanished-session retirement requires the remote task branch to be absent '
+                         'when relying on unchanged HEAD')
+    proof['remote_branch_absent'] = True
+
+
 def _vanished_checkout(c, lane, slot, pr, pad_status):
     request = lane.request
     branch, head = lane_threads._clean_checkout(
@@ -362,21 +387,14 @@ def _vanished_checkout(c, lane, slot, pr, pad_status):
     proof = {'branch': branch, 'head': head, 'pad_status': pad_status}
     if pr is not None:
         proof['merge'] = select_merge(c, lane, pr=pr)
-    elif pad_status not in ('done', 'cancelled'):
-        if head != request.get('base_head'):
-            raise ValueError('vanished-session retirement requires Pad done/cancelled, an exact merged PR, '
-                             'or HEAD at the recorded launch base with no remote task branch')
-        if lane_threads._pushed_ref(c, request['repo'], branch, head, repo_id=request['repo_id'],
-                                    allow_absent=True) is not None:
-            raise ValueError('vanished-session retirement requires the remote task branch to be absent '
-                             'when relying on unchanged HEAD')
-        proof['remote_branch_absent'] = True
+    else:
+        _vanished_unmerged_basis(c, lane, proof, pad_status)
     if head != request.get('base_head') and head != proof.get('merge', {}).get('head_sha'):
         proof['backup_ref'] = f'refs/heads/fleet-backup/{lane.ref}-{lane.launch_id}'
     return proof
 
 
-def _vanished_pad_note(c, lane, slot, name, attempt, proof, attestation, ids):
+def _vanished_pad_note(c, lane, slot, name, attempt, proof, attestation, ids, *, recorded_id=None):
     pad_args = ['pad', '--workspace', c['pad_workspace'], 'item']
     body = (f'Pad-Ref: {lane.ref}\nFleet Main verified a vanished session for launch {lane.launch_id} '
             f'(slot {slot}, pane {lane.terminal}, incarnation {lane.incarnation}).\n'
@@ -384,7 +402,11 @@ def _vanished_pad_note(c, lane, slot, name, attempt, proof, attestation, ids):
             'no matching live process or open launch journal.\n'
             f'Proof: {json.dumps(proof, sort_keys=True)}\nMain evidence: {attestation["evidence"]}')
     receipt = attempt.get('vanished_note')
-    if receipt is None:
+    if recorded_id is not None:
+        if receipt is None:
+            raise ValueError('vanished-session settlement lacks its original Pad note receipt')
+        body = receipt['body']
+    elif receipt is None:
         receipt = attempt['vanished_note'] = {'body': body}
         state.write(c, name, attempt)
         try:
@@ -395,6 +417,7 @@ def _vanished_pad_note(c, lane, slot, name, attempt, proof, attestation, ids):
         raise ValueError('vanished-session evidence differs from the journaled Pad note; reconcile before retiring')
     comments = json_run([*pad_args, 'comments', lane.ref, '--format', 'json'], c['root'])
     match = next((row['id'] for row in comments if row.get('body') == body and row.get('id')
+                  and (recorded_id is None or row['id'] == recorded_id)
                   and legacy_pad.note_matches(row, ids)), None)
     if not match:
         raise ValueError('vanished-session Pad note unconfirmed; reconcile it before retiring; do not resend')
@@ -423,12 +446,8 @@ def _retire_vanished(c, log, lane, slot, pr, attestation):
 
     vacancy = lane_vacancy.require(c, slot, lane)
     ids = legacy_pad.binding(c, lane.request)
-    item = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'show',
-                     lane.ref, '--format', 'json'], c['root'])
-    if legacy_pad.item_ids(item) != ids:
-        raise ValueError(f'{operation} requires the Pad workspace and item recorded at launch')
     _require_publication_quiescent(c, lane, verified_pr=False)
-    proof = _vanished_checkout(c, started, slot, pr, dispatcher.fields(item).get('status'))
+    proof = _vanished_checkout(c, started, slot, pr, _vanished_pad_status(c, lane, ids))
     if replay and (proof['head'] != recorded['head'] or proof.get('merge') != recorded.get('merge')):
         raise ValueError('vanished-session checkout or merge differs from the committed settlement')
     if backup := (recorded if replay else proof).get('backup_ref'):
@@ -437,13 +456,11 @@ def _retire_vanished(c, log, lane, slot, pr, attestation):
         refs = git(slot, ('for-each-ref', '--format=%(refname) %(objectname) %(symref)', backup)).splitlines()
         if expected not in refs:
             git(slot, ('update-ref', '--no-deref', backup, proof['head'], '0' * len(proof['head'])))
-    if replay:
-        note_proof = {key: value for key, value in recorded.items() if key not in ('pad_comment', 'attestation')}
-    else:
+    if not replay:
         proof.update(vacancy, outstanding_steering=sorted(row['message_id'] for row in steers
                                                           if not row.get('acknowledged_at')))
-        note_proof = proof
-    pad_comment = _vanished_pad_note(c, lane, slot, name, attempt, note_proof, attestation, ids)
+    pad_comment = _vanished_pad_note(c, lane, slot, name, attempt, proof, attestation, ids,
+                                    recorded_id=recorded['pad_comment'] if replay else None)
     steering._main(c, operation=operation)
     # Pad and GitHub reads can outlive a local observation. Recheck the checkout
     # and both vacancy witnesses at the append boundary, without sending input.
@@ -454,9 +471,11 @@ def _retire_vanished(c, log, lane, slot, pr, attestation):
     if head != proof['head']:
         raise ValueError('vanished-session retirement HEAD changed during Pad recording')
     if not replay:
+        vacancy = lane_vacancy.require(c, slot, lane)
+        if pr is None:
+            _vanished_unmerged_basis(c, lane, proof, _vanished_pad_status(c, lane, ids))
         evidence = {**_exact(lane), 'disposition': 'EXITED',
-                    'proof': {**proof, **lane_vacancy.require(c, slot, lane),
-                              'pad_comment': pad_comment, 'attestation': attestation}}
+                    'proof': {**proof, **vacancy, 'pad_comment': pad_comment, 'attestation': attestation}}
         if 'merge' in proof or proof['pad_status'] in ('done', 'cancelled'):
             evidence['completion'] = {**proof.get('merge', {'kind': 'vanished'}),
                                       'finished_ref': lane.ref, 'launch_id': lane.launch_id}
@@ -464,6 +483,8 @@ def _retire_vanished(c, log, lane, slot, pr, attestation):
             **lanelog._launch_observation(lane), 'evidence': evidence,
         }, expected_seq=lane.seq)
     vacancy = lane_vacancy.require(c, slot, lane)
+    if pr is None:
+        _vanished_unmerged_basis(c, lane, proof, _vanished_pad_status(c, lane, ids))
     released = log.append('release', {'launch_id': lane.launch_id, 'shell': {
         **_exact(lane), 'observed_slot': lane.slot, 'observed_seq': lane.seq,
         'state': 'WITNESSED-CLOSED', 'proof': vacancy,

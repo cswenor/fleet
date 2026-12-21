@@ -80,7 +80,14 @@ def _no_process_or_open_journal(lane):
             uids = status['Uid'].split()
             if len(uids) != 4 or not all(value.isdecimal() for value in uids):
                 raise ValueError(f'local /proc/{proc.name}/status has unknown credentials')
-            if str(uid) not in uids or status['State'].split()[0] in ('Z', 'X'):
+            if str(uid) not in uids:
+                continue
+            if status['State'].split()[0] in ('Z', 'X'):
+                # Linux may keep a dead thread-group leader in /proc while
+                # surviving threads still hold files not visible via leader/fd.
+                if status.get('Threads', '').strip() != '1':
+                    raise ValueError(f'local /proc/{proc.name}/fd is not visible for a dead leader '
+                                     'without proof that no sibling threads remain')
                 continue
             for field in ('cmdline', 'environ'):
                 data = (proc / field).read_bytes()
