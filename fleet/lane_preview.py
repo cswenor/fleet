@@ -77,6 +77,7 @@ def _collect(c, *, conflict=None):
                 occupied += 1
             reason = _UNCLASSIFIED.get(lane.phase)
             if conflict is not None:
+                row['last_event_at'] = lane.last_event_at
                 if lane.launch_id is not None:
                     row.update(launch_id=lane.launch_id, ref=lane.ref)
             discrepancy = lanelog._cutover_workspace_error(c, lane) if c.get('lane_log') == 'log' else None

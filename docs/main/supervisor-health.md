@@ -46,6 +46,21 @@ Fleet records send intent before calling Orca; an unconfirmed send is not
 repeated. When it has a request ID, Fleet checks the native receipt before
 starting the escalation clock. Inspect native inbox history if a cycle reports
 a delivery failure.
+Separately, the log-mode supervisor sends an `Unavailable:` status to Main
+after the same unavailable lane has been observed for
+`builder.unavailable_notify_seconds` (default 900; positive integer).
+This covers `UNAVAILABLE` lanes and `STARTED` lanes whose exact OMP session
+journal is missing or whose matching pane is back at a shell prompt. No
+recorded task thread is required. The notice includes the phase, reason,
+launch and age of the last committed lane-log event, when known.
+The grace starts at the first qualifying observation, not the last event.
+Recovery, a different launch or a different reason starts a fresh grace
+period. If still unavailable for the same reason after the Main notice,
+the same optional `coordinator.escalation_run` and
+`coordinator.escalate_after_seconds` govern a single escalation question.
+This notice reports lost capacity; it does not establish that the lane is
+safe to reuse.
+
 The supervisor sends mail only: no builder input, retry, model change or restart.
 The legacy lane-free and `settled, no ready report` fallbacks are retired,
 including queued retries. Use native

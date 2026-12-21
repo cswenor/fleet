@@ -306,7 +306,7 @@ After verifying the fresh supervisor snapshot, bound Main confirms each
 `watch-pr` asynchronously; Main uses [guarded `retire` and separate `launch`](docs/design/lane-event-log.md#disposable-log-mode-retire-and-launch).
 
 For a one-shot supervisor cycle, run `fleet --config "$CONFIG" serve --once --no-deliver`.
-`--no-deliver` disables legacy delivery, not [stall notices](docs/main/supervisor-health.md#health-signals-and-wake-delivery).
+`--no-deliver` disables legacy delivery, not [stall or unavailable-lane notices](docs/main/supervisor-health.md#health-signals-and-wake-delivery).
 Omitting it is refused, as is `install-service --deliver`. Project configs must specify
 `lane_log: log`. Legacy runtime, including observation and service installation,
 requires a [pinned historical build](docs/main/lane-cutover.md#quiesce-and-retire-under-legacy-authority).

@@ -1,4 +1,5 @@
-"""Advisory native mail for stalled, unsettled disposable lanes."""
+"""Advisory native mail for stalled or unavailable disposable lanes."""
+from contextlib import nullcontext
 import re
 import time
 from pathlib import Path
@@ -82,19 +83,22 @@ def _error_marker(text, rows, ui):
     return None
 
 
-def _current(c, row):
+def _started(c, row):
     lane = lanelog.observe_snapshot(c, row['slot'])
-    if (lane.phase != 'STARTED' or lane.launch_id != row['launch_id']
-            or lane.request.get('run') != c['coordinator']['run']):
-        return None
+    if lane.phase == 'STARTED' and lane.seq == row['seq'] and lane.launch_id == row['launch_id']:
+        return lane
+    return None
+
+
+def _stall_eligible(c, lane):
+    if lane is None or lane.request.get('run') != c['coordinator']['run']:
+        return False
     _, attempt = lane_threads._read_attempt(c, lane)
-    if (not attempt.get('recorded') or not attempt.get('thread_id')
-            or 'park' in attempt or 'settled_at' in attempt.get('result', {})):
-        return None
-    return lane
+    return (attempt.get('recorded') and attempt.get('thread_id')
+            and 'park' not in attempt and 'settled_at' not in attempt.get('result', {}))
 
 
-def _observe(c, slot, lane, covered):
+def _screen(c, slot, lane):
     before = orca(c, 'terminal', 'show', '--terminal', lane.terminal, timeout=5)['terminal']
     screen = orca(c, 'terminal', 'read', '--terminal', lane.terminal, '--screen', timeout=5)['terminal']
     terminal = orca(c, 'terminal', 'show', '--terminal', lane.terminal, timeout=5)['terminal']
@@ -106,6 +110,10 @@ def _observe(c, slot, lane, covered):
             or terminal.get('worktreePath') != slot or terminal.get('worktreeId') != lane.request['worktree']
             or terminal.get('connected') is not True or terminal.get('orphaned')):
         return None
+    return terminal, screen
+
+
+def _observe(c, lane, covered, terminal, screen):
     text = health.ANSI.sub('', '\n'.join(screen.get('tail', []))).rstrip()
     ui = health.omp_ui(text)
     if covered or ui in ('working', 'background', 'ask', 'dialog', 'draft'):
@@ -131,21 +139,22 @@ def _confirm(record, receipt):
     record.update(message_id=message_id, at=time.time())
 
 
-def _send(c, row, episodes, episode, key, run, kind, subject, body):
+def _send(c, row, episodes, episode, name, current, key, run, kind, subject, body):
     record = {}
-    name = 'stall-notifications'
 
     def save():
         state.write(c, name, episodes)
 
     def intent():
-        # Do not keep a lane lease across native I/O. Recheck settlement and launch
-        # at the journal boundary, after collecting the screen and checking Orca.
-        with state.read_slot_lock(c, row['slot']):
-            if _current(c, row) is None:
-                raise ValueError('lane changed before stall notice')
+        # A readable fold can be checked again without holding a lease across
+        # native I/O. Unreadable/locked lanes have only a snapshot observation.
+        slot = row['slot']
+        lease = state.read_slot_lock(c, slot) if 'seq' in row else nullcontext()
+        with lease:
+            if 'seq' in row and not current():
+                raise ValueError('lane changed before notice')
             episode[key] = record
-            episodes[row['slot']] = episode
+            episodes[slot] = episode
             save()
 
     try:
@@ -162,26 +171,108 @@ def _send(c, row, episodes, episode, key, run, kind, subject, body):
     save()
 
 
+def _deliver(c, row, episodes, episode, name, current, subject, body, escalation_text):
+    coordinator = c['coordinator']
+    notice = episode.get('notice')
+    if notice is not None and 'at' not in notice and (request_id := notice.get('request_id')):
+        if receipt := mailbox.recover_send_receipt(c, request_id, timeout=5):
+            _confirm(notice, receipt)
+            state.write(c, name, episodes)
+    escalation = coordinator.get('escalation_run')
+    if notice is None:
+        _send(c, row, episodes, episode, name, current, 'notice', coordinator['run'], 'status',
+              subject, body)
+    elif (escalation and 'at' in notice and 'escalation' not in episode
+          and time.time() - notice['at'] >= coordinator.get('escalate_after_seconds', 1800)):
+        _send(c, row, episodes, episode, name, current, 'escalation', escalation, 'question',
+              subject, body + '\n' + escalation_text)
+
+
+_UNAVAILABLE = 'unavailable-notifications'
+
+
+def _unavailable(c, row, episodes, reason):
+    slot = row['slot']
+    launch = row.get('launch_id')
+    now = time.time()
+    episode = episodes.get(slot)
+    if not episode or (episode['launch_id'], episode['reason']) != (launch, reason):
+        episode = episodes[slot] = {'launch_id': launch, 'reason': reason, 'since': now}
+        state.write(c, _UNAVAILABLE, episodes)
+    if now - episode['since'] < c['builder'].get('unavailable_notify_seconds', 900):
+        return
+    ref = row.get('ref') or 'unknown task'
+    phase = row['phase']
+    if folded := row.get('folded_phase'):
+        phase += f' (journal: {folded})'
+    event_at = row.get('last_event_at')
+    age = f'{max(0, int(now - event_at))}s' if event_at is not None else 'unknown'
+    subject = f"Unavailable: {c['repo']} {Path(slot).name} {ref}"
+    body = (f"[fleet {c['repo']}] Lane: {slot}\nTask: {ref}\nPhase: {phase}\n"
+            f"Reason: {reason}\nLaunch: {launch or 'unknown'}\nLast event age: {age}")
+
+    def current():
+        lane = lanelog.observe_snapshot(c, slot)
+        return lane.seq == row['seq'] and lane.launch_id == launch
+
+    _deliver(c, row, episodes, episode, _UNAVAILABLE, current, subject, body,
+             'Still unavailable after the Main notice. Can you coordinate triage?')
+
+
+def _clear_unavailable(c, episodes, slot):
+    if slot in episodes:
+        del episodes[slot]
+        state.write(c, _UNAVAILABLE, episodes)
+
+
+def _missing_journal(lane):
+    # Only an exact filename from the STARTED proof is evidence of absence.
+    journal = (lane.proof or {}).get('journal')
+    if journal and Path(journal).name == journal and journal.endswith(f'_{lane.session_id}.jsonl'):
+        try:
+            (Path(lane.request['journal_dir']) / journal).stat()
+        except FileNotFoundError:
+            return True
+    return False
+
+
 def notify(c, snapshot):
-    """One Main notice and one optional escalation per observed stall episode."""
+    """One Main notice and one optional escalation per observed episode."""
     if c.get('lane_log') != 'log' or c.get('_drill_usage_file'):
         return []
     rows = snapshot['lane_log']['lanes']
     # Scratch/legacy-free cycles do not create or rewrite notification state.
     episodes = state.read(c, 'stall-notifications', {})
+    unavailable = state.read(c, _UNAVAILABLE, {})
     github = snapshot.get('github') or {}
-    coordinator = c['coordinator']
     failures = []
     for row in rows:
         slot = row['slot']
-        if row['phase'] == 'UNAVAILABLE':
-            continue  # Unavailable evidence is not progress or a new episode.
         previous = episodes.get(slot, {})
         try:
+            if row['phase'] == 'UNAVAILABLE':
+                _unavailable(c, row, unavailable, row['reason'])
+                continue  # Unavailable evidence is not progress for stall episodes.
             if row['phase'] == 'STARTED':
                 with state.read_slot_lock(c, slot):
-                    lane = _current(c, row)
+                    started = _started(c, row)
+                if started is None:
+                    continue
+                if slot in unavailable and unavailable[slot]['launch_id'] != started.launch_id:
+                    _clear_unavailable(c, unavailable, slot)
+                if _missing_journal(started):
+                    _unavailable(c, row, unavailable, 'journaled OMP session log missing')
+                    continue
+                screen = _screen(c, slot, started)
+                if screen is None:
+                    continue  # Unknown screen evidence neither confirms nor clears a session loss.
+                if health.shell_ready(screen[1]):
+                    _unavailable(c, row, unavailable, 'journaled OMP session no longer at the pane (shell prompt)')
+                else:
+                    _clear_unavailable(c, unavailable, slot)
+                lane = started if _stall_eligible(c, started) else None
             else:
+                _clear_unavailable(c, unavailable, slot)
                 lane = None
             if lane is None or previous and previous['launch_id'] != lane.launch_id:
                 if previous:
@@ -196,7 +287,7 @@ def notify(c, snapshot):
                 prs = [p['number'] for p in github.get('prs', []) if p['state'] == 'open'
                        and p.get('head_in_project') is True and p['branch'] == lane.request.get('branch')]
             covered = any(watcher.live_watch(c, repo_id, pr) for pr in prs)
-            observation = _observe(c, slot, lane, covered)
+            observation = _observe(c, lane, covered, *screen)
             if observation is None:
                 continue
             stalled, idle, marker, stamp = observation
@@ -219,12 +310,6 @@ def notify(c, snapshot):
                     previous['output_at'] = stamp
                     state.write(c, 'stall-notifications', episodes)
             episode = previous or {'launch_id': lane.launch_id, 'signature': signature, 'output_at': stamp}
-            notice = episode.get('notice')
-            if notice is not None and 'at' not in notice and (request_id := notice.get('request_id')):
-                if receipt := mailbox.recover_send_receipt(c, request_id, timeout=5):
-                    _confirm(notice, receipt)
-                    state.write(c, 'stall-notifications', episodes)
-            escalation = coordinator.get('escalation_run')
             label = f"{c['repo']} {Path(slot).name} {lane.ref}"
             minutes = f'{idle / 60:.1f}' if idle is not None else 'unknown'
             body = (f"[fleet {c['repo']}] Builder stall (launch {lane.launch_id})\nLane: {slot}\n"
@@ -232,13 +317,9 @@ def notify(c, snapshot):
                     f'Idle minutes: {minutes}\nError: {marker or "none observed"}')
             if marker == _POLICY_REFUSAL:
                 body += '\nMain triage only. Do not retry or resume the refused work.'
-            if notice is None:
-                _send(c, row, episodes, episode, 'notice', coordinator['run'], 'status',
-                      'Stalled: ' + label, body)
-            elif (escalation and 'at' in notice and 'escalation' not in episode
-                  and time.time() - notice['at'] >= coordinator.get('escalate_after_seconds', 1800)):
-                _send(c, row, episodes, episode, 'escalation', escalation, 'question', 'Stalled: ' + label,
-                      body + '\nStill stalled after the Main notice. Can you coordinate triage?')
+            _deliver(c, row, episodes, episode, 'stall-notifications',
+                     lambda: _stall_eligible(c, _started(c, row)), 'Stalled: ' + label, body,
+                     'Still stalled after the Main notice. Can you coordinate triage?')
         except (CommandError, OSError, ValueError, KeyError, TypeError):
-            failures.append(f"{row.get('ref', slot)} stall observation or notice unavailable")
+            failures.append(f"{row.get('ref', slot)} lane observation or notice unavailable")
     return failures

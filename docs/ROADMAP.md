@@ -134,6 +134,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-677:** The log-mode supervisor reports [persistent unavailable lanes](main/supervisor-health.md#health-signals-and-wake-delivery)
+to Main and, if configured, the escalation Run. Notices do not change lane
+state or authorize recovery. Rollout is Main-owned.
+
 **TASK-676:** [`thread report --repo`](main/task-threads.md#typed-builder-action-requests)
 verifies an external PR head using the same read auth as `watch-pr --repo`
 and includes the repository in Main's typed request. Without `--repo`, the

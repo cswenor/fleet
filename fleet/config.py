@@ -225,9 +225,10 @@ def load(path, *, require_orca=True):
         minutes = b[key]
         if type(minutes) not in (int, float) or not math.isfinite(minutes) or minutes <= 0:
             raise ValueError(f'builder.{key} must be a positive finite number')
-    stall_notify = b.setdefault('stall_notify_seconds', 600)
-    if type(stall_notify) is not int or stall_notify < 1:
-        raise ValueError('builder.stall_notify_seconds must be a positive integer')
+    for key, default in (('stall_notify_seconds', 600), ('unavailable_notify_seconds', 900)):
+        seconds = b.setdefault(key, default)
+        if type(seconds) is not int or seconds < 1:
+            raise ValueError(f'builder.{key} must be a positive integer')
     if b['thinking'] not in THINKING_LEVELS:
         raise ValueError('invalid builder.thinking')
     validate_model_policy(b)

@@ -140,15 +140,20 @@ class StallNoticeConfigTests(unittest.TestCase):
             candidate.update(root=root, lane_log='log')
             candidate['builder']['slots'] = [root]
             candidate['builder'].pop('stall_notify_seconds')
+            candidate['builder'].pop('unavailable_notify_seconds')
             candidate['coordinator'].pop('escalate_after_seconds')
             path = Path(directory) / 'fleet.yml'
             path.write_text(yaml.safe_dump(candidate))
             loaded = config.load(path, require_orca=False)
             self.assertEqual(loaded['builder']['stall_notify_seconds'], 600)
+            self.assertEqual(loaded['builder']['unavailable_notify_seconds'], 900)
             self.assertEqual(loaded['coordinator']['escalate_after_seconds'], 1800)
             for section, key, bad in (
                     ('builder', 'stall_notify_seconds', True),
                     ('builder', 'stall_notify_seconds', 0),
+                    ('builder', 'unavailable_notify_seconds', True),
+                    ('builder', 'unavailable_notify_seconds', 0),
+                    ('builder', 'unavailable_notify_seconds', 15.5),
                     ('coordinator', 'escalate_after_seconds', -1),
                     ('coordinator', 'escalation_run', 'term_wrong'),
                     ('coordinator', 'escalation_run', candidate['coordinator']['run'])):
