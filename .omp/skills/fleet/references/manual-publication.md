@@ -25,8 +25,7 @@ Load these functions from the pinned target. Use the project's configured
 `merge_method` in place of `squash` if different.
 
 ```bash
-check_manual_pr() {
-  local live
+check_manual_review() {
   set -- "${REVIEW_DIR:?}"/session/*.jsonl
   test "$#" -eq 1 &&
   jq -ne --arg session "${GATED_SESSION:?}" \
@@ -37,7 +36,11 @@ check_manual_pr() {
       (.target_repo | ascii_downcase) == ($repo | ascii_downcase) and
       (.pr_number | tostring) == $pr and .target_branch == $target and
       .head_sha == $head and .target_sha == $tip and .base_sha == $tip
-    ' "$REVIEW_DIR/review-input.json" >/dev/null &&
+    ' "$REVIEW_DIR/review-input.json" >/dev/null
+}
+
+check_manual_live_pr() {
+  local live
   live=$(GH_HOST=github.com gh api graphql --hostname github.com \
     -f owner="${REVIEW_REPO%/*}" -f name="${REVIEW_REPO#*/}" -F pr="$PR_NUMBER" -f query='
     query($owner: String!, $name: String!, $pr: Int!) {
@@ -49,10 +52,31 @@ check_manual_pr() {
     --arg target "$GATED_TARGET" --arg tip "$GATED_BASE" --arg head "$GATED_HEAD" '
       (.url | ascii_downcase) == ($url | ascii_downcase) and
       .baseRef.name == $target and .baseRef.target.oid == $tip and .headRefOid == $head
-    ' <<< "$live" >/dev/null || {
+    ' <<< "$live" >/dev/null
+}
+
+check_manual_pr() {
+  { check_manual_review && check_manual_live_pr; } || {
     printf '%s\n' 'Withhold publication: live PR or review evidence does not match the authorized inputs.' >&2
     return 1
   }
+}
+
+check_carried_manual_pr() {
+  local verifier proof
+  { ( GATED_HEAD=${REVIEWED_HEAD:?} GATED_BASE=${REVIEWED_BASE:?}
+      check_manual_review ) &&
+    verifier=$(command git --no-replace-objects show \
+      "${GATED_BASE:?}:.omp/skills/fleet/references/verify-review-sync.py") &&
+    proof=$(python3 -I - "$REVIEWED_HEAD" "$REVIEWED_BASE" "$GATED_HEAD" "$GATED_BASE" \
+      "$@" <<< "$verifier") &&
+    jq -e --arg head "$GATED_HEAD" --arg tip "$GATED_BASE" \
+      '.final_head == $head and .final_target == $tip' <<< "$proof" >/dev/null &&
+    check_manual_live_pr; } || {
+    printf '%s\n' 'Withhold publication: review carry or live PR check failed.' >&2
+    return 1
+  }
+  printf '%s\n' "$proof"
 }
 
 merge_manual_pr() {
@@ -79,9 +103,9 @@ reconcile the PR state. Do not fall back to `gh pr merge`, arm the queue or use
 `--auto` or `--admin`.
 
 If a lookup fails, do not merge. On a retarget, restore the recorded target
-branch and recheck. If the target tip moved, merge or rebase onto it, rerun CI
-and review the resulting head against the new tip. Any changed head also
-requires fresh review and CI. Obtain any required new GO or Main waiver
+branch and recheck. A changed head or target requires fresh review unless the
+[docs-only sync procedure](#carry-a-review-across-a-docs-only-target-sync)
+applies. Always rerun required CI and obtain a new GO or waiver as applicable
 for the exact head and target.
 
 The window between preflight and merge is a known limitation (Fleet TASK-353).
@@ -90,6 +114,43 @@ head is not up to date with the PR's target branch at merge time. They do not
 pin the recorded branch or commit. Without strict required checks, Main keeps
 at most one outstanding manual GO per repository to reduce overlap between
 approved merges. Neither mitigation replaces the preflight.
+
+## Carry a review across a docs-only target sync
+
+Only use this for an existing non-bot manual PR whose pinned project policy
+permits it. Main must already have verified a `PASS` or authorized a Main
+waiver on that **same PR** at `(H1, T1)` under the applicable policy. Do not
+carry a carried result, a superseded brief or waiver, or review from a
+different PR. The previous GO is not a GO on the new head.
+
+Keep the unchanged private review artifacts. After fetching all four commits
+from the verified repository, take `REVIEWED_HEAD` (H1), `REVIEWED_BASE` (T1),
+the session, repository, PR and target branch from the verified review and
+match them to the new record. Set `GATED_HEAD` (H2) and `GATED_BASE` (T2) from
+the proposed record at GO or from the issued record at merge. Load the guard
+above from T2. Run `check_carried_manual_pr` with `--policy-path PATH` for each
+additional project policy file or directory; repeat those arguments at merge.
+
+The guard rebinds the review artifacts and session to H1/T1, runs the
+[Git verifier](verify-review-sync.py) from T2, then requires the same live PR,
+target branch, T2 and H2. The verifier checks the whole target advance (including
+reverted commits), a direct ordered H1/T2 merge, and identical raw deltas on
+both sides of the merge. It allows only regular, non-executable Markdown
+outside protected paths. Main must also examine the reported paths at every
+target commit and confirm changes are only non-policy documentation, not
+review, agent, Fleet, CI, test or config inputs with unfamiliar names. Unclear
+classification or any failed check means fresh review; the script alone does
+not verify the verdict, authorize a carry, or check CI.
+
+Require all configured required CI green **on H2**. Main records the same
+new GO or waiver on the PR and Pad with H1, H2, T1, T2, target branch, original
+reviewer session and verdict or waiver (including its original findings and
+rationale), verifier output, policy paths and exact-head CI links. Keep the
+original result unchanged. Run the carry guard instead of `check_manual_pr`
+immediately before the usual synchronous merge, retaining all other preflight
+requirements (including the waiver's final base-branch read). If the source
+was a waiver, only its authorized merge actor proceeds. Never use carry for
+bot review, RELEASE, arming or merge queues.
 
 ## Main-only waiver
 
@@ -151,5 +212,6 @@ check_manual_pr &&
 Verify the resulting merge. The final read is not atomic with the merge: the
 merge endpoint can match the head SHA but not the base branch, so a retarget
 after that read is still possible. A changed head or target invalidates the
-record. The builder keeps watching for the observed merge, never self-merges on
+record; an eligible docs-only sync still requires a new waiver record.
+The builder keeps watching for the observed merge, never self-merges on
 the waiver, and never reuses the record for an ordinary GO, RELEASE or arming.

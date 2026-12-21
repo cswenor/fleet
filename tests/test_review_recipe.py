@@ -16,6 +16,143 @@ ATTR_HELPER = PORTABLE_RECIPE.with_name('review-attr-source.sh')
 MANUAL_MERGE = PORTABLE_RECIPE.with_name('manual-publication.md')
 FLEET_MERGE = Path('docs/main/auto-merge.md')
 FLEET_ROOT = Path(__file__).resolve().parents[1]
+SYNC_VERIFIER = MANUAL_MERGE.with_name('verify-review-sync.py')
+
+
+class ReviewSyncTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.repo = Path(scratch.name)
+        self.env = {
+            **os.environ, 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull,
+            'GIT_AUTHOR_NAME': 'Review Test', 'GIT_COMMITTER_NAME': 'Review Test',
+            'GIT_AUTHOR_EMAIL': 'test@example.com', 'GIT_COMMITTER_EMAIL': 'test@example.com',
+        }
+        self.git('init', '-q', '-b', 'main')
+        (self.repo / SYNC_VERIFIER.parent).mkdir(parents=True)
+        shutil.copyfile(FLEET_ROOT / SYNC_VERIFIER, self.repo / SYNC_VERIFIER)
+        self.t1 = self.commit_files({'app.py': 'old\n', 'docs/guide.md': 'old\n'})
+        self.git('switch', '-qc', 'change')
+        self.h1 = self.commit_files({'app.py': 'reviewed\n'})
+        self.git('switch', '-q', 'main')
+
+    def git(self, *args):
+        return subprocess.check_output(['git', *args], cwd=self.repo, env=self.env,
+                                       stderr=subprocess.PIPE, text=True).strip()
+
+    def commit_files(self, files):
+        for name, content in files.items():
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+        self.git('add', '.')
+        self.git('commit', '-qm', 'change')
+        return self.git('rev-parse', 'HEAD')
+
+    def merge_target(self, *args):
+        self.git('switch', '-q', 'change')
+        self.git('merge', '--no-edit', *args, 'main')
+        return self.git('rev-parse', 'HEAD')
+
+    def verify(self, t2, h2, *args):
+        return subprocess.run(
+            [sys.executable, '-I', str(SYNC_VERIFIER), self.h1, self.t1, h2, t2, *args],
+            cwd=self.repo, env=self.env, capture_output=True, text=True,
+        )
+
+    def assert_refused(self, result, reason):
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, '')
+        self.assertIn(reason, result.stderr)
+
+    def test_docs_only_merge_and_custom_policy_path(self):
+        t2 = self.commit_files({'docs/guide.md': 'expanded\n', 'README.md': 'new\n'})
+        h2 = self.merge_target()
+        result = self.verify(t2, h2)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {
+            'reviewed_head': self.h1, 'reviewed_target': self.t1,
+            'final_head': h2, 'final_target': t2, 'target_docs': ['README.md', 'docs/guide.md'],
+        })
+        self.assert_refused(self.verify(t2, h2, '--policy-path', 'docs'), 'docs/guide.md')
+
+    def test_refuses_protected_paths_even_when_pr_delta_is_unchanged(self):
+        for path in ('.github/review.md', '.omp/notes.md', 'docs/AGENTS.md', 'docs/fleet/notes.md',
+                     'docs/review-rules.md', 'docs/policy.md', 'tests/data.md', 'docs/example.py',
+                     'docs/config.md', '.github/workflows/ci.yml', 'docs/main/notes.md'):
+            with self.subTest(path=path):
+                self.git('switch', '-qC', 'main', self.t1)
+                self.git('branch', '-f', 'change', self.h1)
+                t2 = self.commit_files({path: 'not eligible\n'})
+                h2 = self.merge_target()
+                self.assert_refused(self.verify(t2, h2, '--policy-path', 'docs/main'), path)
+
+    def test_refuses_reverted_code_on_target(self):
+        self.commit_files({'app.py': 'unreviewed\n'})
+        t2 = self.commit_files({'app.py': 'old\n', 'docs/guide.md': 'expanded\n'})
+        h2 = self.merge_target()
+        self.assert_refused(self.verify(t2, h2), 'app.py')
+
+    def test_refuses_conflict_resolution(self):
+        # Both sides edit the same document. Even a resolution that preserves
+        # reviewed code is not an unchanged before/after delta.
+        t2 = self.commit_files({'docs/guide.md': 'target edit\n'})
+        self.git('switch', '-q', 'change')
+        self.h1 = self.commit_files({'docs/guide.md': 'PR edit\n'})
+        h2 = self.merge_target('-s', 'ours')
+        self.assert_refused(self.verify(t2, h2), 'sync changed')
+
+    def test_refuses_extra_edits_in_otherwise_clean_merge(self):
+        t2 = self.commit_files({'docs/guide.md': 'target edit\n'})
+        self.merge_target()
+        self.commit_files({'app.py': 'extra edit\n'})
+        edited = self.git('commit-tree', 'HEAD^{tree}', '-p', self.h1, '-p', t2, '-m', 'edited merge')
+        self.assert_refused(self.verify(t2, edited), 'sync changed')
+
+    def test_refuses_rebase_missing_object_and_no_target_advance(self):
+        t2 = self.commit_files({'docs/guide.md': 'expanded\n'})
+        self.git('cherry-pick', self.h1)
+        rebased = self.git('rev-parse', 'HEAD')
+        self.assert_refused(self.verify(t2, rebased), 'not a two-parent target merge')
+        self.assert_refused(self.verify('a' * 40, rebased), 'Withhold review carry')
+        self.assert_refused(self.verify(self.t1, rebased), 'both head and target must advance')
+
+    def test_carry_guard_binds_prior_session_and_current_pr_in_consumer(self):
+        t2 = self.commit_files({'docs/guide.md': 'expanded\n'})
+        h2 = self.merge_target()
+        guard = ReviewOriginTests.recipe_block(FLEET_ROOT / MANUAL_MERGE, 'bash')
+        with tempfile.TemporaryDirectory() as directory:
+            review = Path(directory)
+            (review / 'session').mkdir()
+            (review / 'session/reviewer.jsonl').write_text('{"type":"session","id":"accepted-review"}\n')
+            (review / 'review-input.json').write_text(json.dumps({
+                'target_repo': 'owner/project', 'pr_number': 9, 'target_branch': 'main',
+                'target_sha': self.t1, 'base_sha': self.t1, 'head_sha': self.h1,
+            }))
+            live = {'url': 'https://github.com/owner/project/pull/9', 'headRefOid': h2,
+                    'baseRef': {'name': 'main', 'target': {'oid': t2}}}
+            env = self.env | {
+                'REVIEW_DIR': directory, 'REVIEW_REPO': 'owner/project', 'PR_NUMBER': '9',
+                'GATED_TARGET': 'main', 'GATED_HEAD': h2, 'GATED_BASE': t2,
+                'REVIEWED_HEAD': self.h1, 'REVIEWED_BASE': self.t1, 'GATED_SESSION': 'accepted-review',
+                'LIVE_PR': json.dumps(live), 'GH_EXIT': '0', 'SYNC_ARGS': '',
+            }
+            block = ('gh() { printf "%s\\n" "$LIVE_PR"; return "$GH_EXIT"; }\n'
+                     + guard + '\ncheck_carried_manual_pr $SYNC_ARGS')
+            for changes in ({}, {'PR_NUMBER': '10'}, {'GATED_SESSION': 'wrong'},
+                            {'REVIEWED_HEAD': h2}, {'GH_EXIT': '1'}, {'SYNC_ARGS': '--help'},
+                            {'LIVE_PR': json.dumps(live | {'headRefOid': self.h1})},
+                            {'LIVE_PR': json.dumps(live | {'baseRef': {'name': 'release', 'target': {'oid': t2}}})},
+                            {'LIVE_PR': json.dumps(live | {'baseRef': {'name': 'main', 'target': {'oid': self.t1}}})}):
+                with self.subTest(changes=changes):
+                    result = subprocess.run(['bash', '-c', block], cwd=self.repo, env=env | changes,
+                                            capture_output=True, text=True)
+                    if changes:
+                        self.assert_refused(result, 'Withhold publication')
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(json.loads(result.stdout)['final_head'], h2)
 
 
 class ReviewOriginTests(unittest.TestCase):

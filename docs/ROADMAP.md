@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-673 (owner via Hestia `msg_2e3319ccd36b`):** A manual PR can
+[carry a verified review](main/auto-merge.md#fleet-review-carry) through a
+direct docs-only target-sync merge with unchanged PR changes. New exact-head
+required CI and Main GO or waiver still apply. Consumer adoption is Main-owned.
+
 **TASK-670:** [Review Bot deploy](main/review-bot.md#review-bot-deployment-and-observed-status)
 previews unused digest-only bot images and prunes them after healthy status.
 It keeps the live and outgoing image for that apply, and all tagged images.

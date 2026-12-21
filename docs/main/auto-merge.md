@@ -54,13 +54,22 @@ check_manual_pr &&
 
 Refuse on a failed lookup or any mismatch. If the branch was retargeted, restore
 `main` and recheck. If the target tip moved, merge or rebase onto it. A changed
-target or head requires fresh review, green exact-head CI and new Main GO.
+target or head requires green exact-head CI, new Main GO and fresh review
+unless [Fleet review carry](#fleet-review-carry) applies.
 GitHub enforces the head match at merge time. On `cswenor/fleet` and
 `cswenor/fleet-review-bot`, TASK-353's strict required checks also refuse a merge
 into `main` if the head is not up to date with it. Keep the preflight: it checks
 for a retarget, and neither the head match nor strict checks atomically pins
 the target branch and SHA. For repositories without strict required checks,
 Main keeps at most one outstanding manual GO per repository.
+
+#### Fleet review carry
+
+Fleet adopts the [manual docs-only sync procedure](../../.omp/skills/fleet/references/manual-publication.md#carry-a-review-across-a-docs-only-target-sync).
+Match the original receipt to `REVIEW_DIR`. Load that guard from T2; substitute
+`check_carried_manual_pr --policy-path docs/main` for `check_manual_pr` for GO
+and merge, adding any other applicable policy paths. Keep Fleet's merge command
+and waiver rules below, including live `CLEAN` for a waiver.
 
 #### Fleet Main waiver
 
@@ -77,10 +86,9 @@ false approval), or broken build/CI.
 Record the PR, head, target tip, session, actual verdict and round, exact-head
 CI link, the live PR identity recheck (the wrapper does not run it for
 `WITHHOLD`), and each waived finding with its rationale and Pad backlog ref on
-both the PR and assigned Pad task before issuing GO. Keep the receipt unmodified.
-Main and builder still use the same live base/head guard above. A changed head
-or target requires fresh evidence and a new ruling. This is not a consumer
-waiver, an arming decision, or permission to bypass branch protection.
+the PR and Pad before GO. Keep the receipt unchanged. Both Main and builder
+run the live guard above. Head or target changes require new evidence and GO.
+This waiver neither authorizes arming nor bypasses branch protection.
 `cswenor/fleet-review-bot` stays on the
 [Hestia Override route](../../.omp/skills/fleet/SKILL.md#review-overrides).
 

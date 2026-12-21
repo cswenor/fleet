@@ -194,9 +194,10 @@ Check the live target SHA via the saved URL, not `origin` or `baseRefOid`:
 )
 ```
 
-If the target moved, merge or rebase onto it and rerun CI and review. A matching
-tip pins the overlay and policy. Re-resolve the same policy paths. Withhold on
-failed rechecks; any head change requires fresh CI.
+If the target moved, merge or rebase onto it and rerun CI and review unless
+the pinned target permits a [verified manual review carry](manual-publication.md#carry-a-review-across-a-docs-only-target-sync).
+A matching tip pins the overlay and policy. Re-resolve the same policy paths.
+Withhold on failed rechecks; any head change requires fresh CI.
 
 Record session ID, PR, target branch/commit, review base/head, findings and CI
 run URL on Pad/PR. Keep raw logs private. In `publication.mode: manual`, follow

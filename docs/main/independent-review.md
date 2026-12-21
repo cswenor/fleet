@@ -224,9 +224,10 @@ Before accepting a verdict, Main checks that the review request recorded in the
 session JSONL includes every invariant in the current brief; if any is missing,
 rerun the review.
 
-Use the shared policy for triage and the two-round cap. An eligible verdict for
-a changed head requires a fresh review. If Main changes the brief, reconcile the
-head with it and obtain a fresh review before GO, even if the SHA or listed
+Use the shared policy for triage and the two-round cap. A changed head requires
+a fresh review unless Main verifies a [docs-only target sync](auto-merge.md#fleet-review-carry).
+If Main changes the brief, reconcile the head with it and obtain a fresh
+review before GO, even if the SHA or listed
 invariants did not change. Fleet requires local independent review on every
 PR, including docs-only. Under the current policy, `PASS` with advisory
 FOLLOW-UP satisfies gate one without a Pad filing requirement. For older pinned
@@ -265,7 +266,8 @@ stale PR `baseRefOid`:
 ```
 
 If the target tip moved, merge or rebase onto it, rerun CI on the resulting
-head, and obtain a fresh review pinned to the new tip. A matching tip pins
+head, and obtain a fresh review pinned to the new tip unless the verified sync
+procedure applies. A matching tip pins
 the overlay and policy blobs. Re-resolve the receipt's applicable policy paths.
 Do not accept if any recheck fails. Any changed PR head requires fresh CI.
 For Fleet's manual GO, finish with the [live base and head guard](auto-merge.md#fleet-manual-publication).
