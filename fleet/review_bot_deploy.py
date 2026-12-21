@@ -270,19 +270,34 @@ def _container_images(context, project=None):
     return set(images)
 
 
-def _rollback_tag(context, project, pin):
-    previous = _container_images(context, project)
-    if not previous:
-        return
-    if len(previous) != 1:
-        raise ValueError('previous deployment has mixed images')
-    image_id, = previous
+def _stage_rollback(context, project, pin):
+    rollback = 'rollback-' + project
+    pending = 'rollback-pending-' + project
+    refs = docker(context, ['image', 'ls', '--no-trunc', '--filter', f'reference={_BOT_IMAGE}:{rollback}',
+                            '--filter', f'reference={_BOT_IMAGE}:{pending}', '--format', '{{.Tag}} {{.ID}}'])
+    tags = {}
+    for row in refs.splitlines():
+        tag, image_id = row.split()
+        if tag not in (rollback, pending) or not _IMAGE_ID.fullmatch(image_id):
+            raise ValueError('invalid Docker rollback image inventory')
+        tags[tag] = image_id
+    staged = tags.get(pending)
     wanted = docker(context, ['image', 'inspect', '--format', '{{.Id}}', pin]).strip()
     if not _IMAGE_ID.fullmatch(wanted):
         raise ValueError('invalid pinned image identity')
+    confirmed = f'{_BOT_IMAGE}:{rollback}'
+    if staged and staged != tags.get(rollback):
+        # A failed apply may have left either the outgoing or the new image in
+        # Compose. Keep the staged predecessor until a different image is healthy.
+        return (staged, confirmed) if staged != wanted else None
+    previous = _container_images(context, project)
+    if not previous:
+        return None
+    if len(previous) != 1:
+        raise ValueError('previous deployment has mixed images')
+    image_id, = previous
     if wanted == image_id:
-        # A same-image redeploy must not replace the previous release's tag.
-        return
+        return None
     refs = json.loads(docker(context, ['image', 'inspect', '--format',
                                       '{"tags":{{json .RepoTags}},"digests":{{json .RepoDigests}}}', image_id]))
     if (not isinstance(refs, dict) or set(refs) != {'tags', 'digests'}
@@ -291,7 +306,9 @@ def _rollback_tag(context, project, pin):
         raise ValueError('invalid Docker image references')
     if (any(ref.startswith(_BOT_IMAGE + ':') for ref in refs['tags'] or [])
             or any(ref.startswith(_BOT_IMAGE + '@') for ref in refs['digests'] or [])):
-        docker(context, ['image', 'tag', image_id, _BOT_IMAGE + ':rollback-' + project])
+        docker(context, ['image', 'tag', image_id, f'{_BOT_IMAGE}:{pending}'])
+        return image_id, confirmed
+    return None
 
 
 def _prune_images(context, pin, *, apply):
@@ -411,7 +428,7 @@ def deploy(c, *, apply=False, github=None):
     if cleanup:
         args += ['--wait', '--wait-timeout', '90']
         try:
-            _rollback_tag(context, project, pin)
+            rollback = _stage_rollback(context, project, pin)
         except ValueError:
             result['image_cleanup'] = {'skipped': 'previous deployment image could not be preserved'}
     # Compose reads private JSON over stdin; no secret files, argv or logs are emitted.
@@ -422,12 +439,18 @@ def deploy(c, *, apply=False, github=None):
     if cleanup and 'image_cleanup' not in result:
         from .review_bot_status import status
         observed = status(c, github=github)
-        if observed['healthy']:
-            try:
-                result['image_cleanup'] = _prune_images(context, pin, apply=True)
-            except ValueError:
-                result['image_cleanup'] = {'skipped': 'Docker image or container inventory unavailable'}
-        else:
+        if not observed['healthy']:
             result['image_cleanup'] = {'skipped': 'review-bot status is not healthy'}
+        else:
+            try:
+                if rollback:
+                    docker(context, ['image', 'tag', *rollback])
+            except ValueError:
+                result['image_cleanup'] = {'skipped': 'previous deployment image could not be preserved'}
+            else:
+                try:
+                    result['image_cleanup'] = _prune_images(context, pin, apply=True)
+                except ValueError:
+                    result['image_cleanup'] = {'skipped': 'Docker image or container inventory unavailable'}
     result['prerequisites'].append('Deployment requested; use status for observed runtime readiness.')
     return result

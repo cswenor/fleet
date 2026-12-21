@@ -36,7 +36,7 @@ def health(url):
         if not isinstance(value, dict):
             raise ValueError('health response is invalid')
         return code, value
-    except (OSError, ValueError):
+    except (HTTPException, OSError, ValueError):
         raise ValueError('health endpoint unavailable or returned invalid diagnostics') from None
 
 

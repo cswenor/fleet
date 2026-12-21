@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 from fleet.review_bot_api import APIError
-from fleet.review_bot_status import _containers, _deliveries, status
+from fleet.review_bot_status import _containers, _deliveries, health, status
 
 
 class StatusTests(unittest.TestCase):
@@ -80,6 +80,17 @@ class StatusTests(unittest.TestCase):
         self.assertIsNone(result['health'])
         self.assertNotIn('secret', json.dumps(result))
         self.assertFalse(result['installations']['review']['verified'])
+
+    def test_truncated_health_body_is_unavailable_without_leaking_partial_response(self):
+        opener = Mock()
+        response = opener.open.return_value
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.code = 200
+        response.read.side_effect = IncompleteRead(b'private partial body')
+        with patch('fleet.review_bot_status.build_opener', return_value=opener):
+            with self.assertRaisesRegex(ValueError, '^health endpoint unavailable or returned invalid diagnostics$'):
+                health('https://review.example/health')
 
     def test_explicit_null_pin_reports_observed_unverified_containers(self):
         c = self.config()

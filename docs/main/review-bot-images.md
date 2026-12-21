@@ -8,9 +8,10 @@ Compose readiness (90-second wait) and a healthy `review-bot status`.
 
 Fleet keeps the configured image, every image used by a running or stopped
 container, and every image with a tag containing `rollback` (case insensitive).
-Before replacing a single previously deployed bot image, apply keeps it under a
-project-specific `rollback-…` tag. Same-image redeploys leave that tag unchanged,
-including retries after Compose replaced the containers but status did not pass.
+Apply stages the outgoing bot image under `rollback-pending-…` before Compose
+changes the containers. Only a different image reaching healthy status advances
+the project's `rollback-…` tag to that predecessor. Failed applies and retries
+of the outgoing image retain the confirmed rollback tag.
 
 Candidates must have a tag or digest in the exact bot repository and no
 references in another repository. Images without repository evidence are left
