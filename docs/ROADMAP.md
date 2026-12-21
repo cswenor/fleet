@@ -134,6 +134,12 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-675:** [`watch-pr --repo`](main/github-watch.md#watch-a-pr-in-another-repository)
+watches an explicitly selected GitHub.com repository using the launch config's
+read auth. Manual log-mode [`thread result`](design/lane-event-log.md#external-merge-settlement)
+can verify and record that external merge for readiness and retirement.
+Consumer rollout is Main-owned.
+
 **TASK-673 (owner via Hestia `msg_2e3319ccd36b`):** A manual PR can
 [carry a verified review](main/auto-merge.md#fleet-review-carry) through a
 direct docs-only target-sync merge with unchanged PR changes. New exact-head

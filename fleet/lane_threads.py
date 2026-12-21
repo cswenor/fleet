@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from . import lane_completion, lanelog, restart, state, steering, threads
 from .commands import CommandError, gh, json_run, orca, run
+from .github import external_repo
 from .launcher import resolve_model
 from .mailbox import NativeProcessNotStarted, request, send_with_receipt
 from .parking import _has_cross_repo_marker
@@ -169,20 +170,37 @@ def _question(c, lane, slot, attempt, save, args):
     return {**question, 'sent': True, 'notice': 'Use thread wait; do not send a separate question.'}
 
 
-def _result(c, lane, slot, attempt, save, body):
+def _result(c, lane, slot, attempt, save, body, *, repo=None, pr=None, branch=None, head=None):
     if _pending_decision(attempt):
         raise ValueError('pending decision must be resolved and recorded before settlement')
     if not body.strip():
         raise ValueError('thread result requires a nonempty outcome')
+    fields = (repo, pr, branch, head)
+    external = any(value is not None for value in fields)
+    if external:
+        if any(value is None for value in fields):
+            raise ValueError('external merge attribution requires --repo, --pr, --branch and --head together')
+        if lane_completion._NO_PR.search(body):
+            raise ValueError('external merge attribution cannot include a No-PR result')
+        repo = external_repo(c, repo)
     report = attempt.get('result')
     if report is None:
-        if lane_completion._NO_PR.search(body):
+        report = {'body': body}
+        if external:
+            proof = lane_completion.select_external_merge(c, lane, repo=repo, pr=pr, branch=branch, head=head)
+            report.update(external_merge=proof, input_body=body, body=(
+                f'{body}\nPublished: https://github.com/{repo}/pull/{pr}\n'
+                f'External merge: repository ID {proof["pr_repo_id"]}, branch {branch}, head {head}'))
+        elif lane_completion._NO_PR.search(body):
             lane_completion._require_clock(c)
             if time.time() < lane.accepted_at + lane_completion._MARGIN:
                 raise ValueError('wait at least 60 seconds after launch before settling a no-PR result')
-        report = {'body': body}
-    elif body != report['body']:
-        raise ValueError('result already journaled with a different body')
+    else:
+        if body != report.get('input_body', report['body']):
+            raise ValueError('result already journaled with a different body')
+        proof = report.get('external_merge', {})
+        if (repo, pr, branch, head) != tuple(proof.get(key) for key in ('repo', 'pr', 'source_branch', 'head_sha')):
+            raise ValueError('result already journaled with different external merge evidence')
     _deliver(c, lane, slot, attempt, save, 'result', report, kind='status',
              subject=f'{lane.ref}: result', label='Result report')
     if 'settled_at' not in report:
@@ -203,13 +221,25 @@ def _investigation_completion(c, lane, attempt, *, next_ref=None):
         handoff_boundary=result.get('handoff_boundary')))
 
 
-def _completion(c, lane, attempt, next_ref, pr):
-    if pr is None:
+def _external_completion(c, lane, result, pr):
+    proof = result.get('external_merge')
+    if proof is not None:
+        lane_completion.require_manual_external(c, lane)
+        if pr is not None and pr != proof['pr']:
+            raise ValueError('PR number differs from the canonical external merge')
+    return proof
+
+
+def _completion(c, lane, attempt, next_ref, pr, external):
+    if external is not None:
+        proof = dict(external)
+    elif pr is None:
         return _investigation_completion(c, lane, attempt, next_ref=next_ref)
-    proof = lane_completion.select_merge(c, lane, pr=pr, allow_closed=next_ref is None)
-    if proof is None:
-        proof = _investigation_completion(c, lane, attempt)
-        proof['closed_pr'] = pr
+    else:
+        proof = lane_completion.select_merge(c, lane, pr=pr, allow_closed=next_ref is None)
+        if proof is None:
+            proof = _investigation_completion(c, lane, attempt)
+            proof['closed_pr'] = pr
     if next_ref is not None:
         proof['handoff'] = lane_completion.select_handoff(c, lane, next_ref=next_ref,
                                                           boundary=proof['merged_at'])
@@ -219,6 +249,9 @@ def _completion(c, lane, attempt, next_ref, pr):
 def _next(c, lane, slot, attempt, save, next_ref, body, pr):
     if 'settled_at' not in attempt.get('result', {}):
         raise ValueError('readiness requires the exact canonical attempt to be settled')
+    external = _external_completion(c, lane, attempt['result'], pr)
+    if external is not None:
+        pr = external['pr']
     ref = lane.ref
     if next_ref is None:
         subject, label = f'{ref}: NEEDS-NEXT-REF', 'Needs-next report'
@@ -230,9 +263,9 @@ def _next(c, lane, slot, attempt, save, next_ref, body, pr):
         if report['next_ref'] != next_ref or proof.get('pr', proof.get('closed_pr')) != pr:
             raise ValueError('a different next report already exists; use its native thread')
     else:
-        proof = _completion(c, lane, attempt, next_ref, pr)
+        proof = _completion(c, lane, attempt, next_ref, pr, external)
         if proof['kind'] == 'merge':
-            outcome = f'Published: https://github.com/{c["repo"]}/pull/{pr}'
+            outcome = f'Published: https://github.com/{proof.get("repo", c["repo"])}/pull/{pr}'
         else:
             outcome = f'Investigation complete (no PR): {proof["evidence"]}'
             if 'closed_pr' in proof:
@@ -474,7 +507,7 @@ def _park(c, lane, slot, log, attempt, save, resume_note, repo_checkout=None):
         if repo_checkout is None:
             raise ValueError('park requires an unsettled canonical attempt with no result in progress')
         result = attempt['result']
-        if ('settled_at' not in result or not result.get('recorded')
+        if ('settled_at' not in result or not result.get('recorded') or 'external_merge' in result
                 or lane_completion._NO_PR.search(result['body'])):
             raise ValueError('cross-repo park requires a recorded, settled pause without No-PR if a result exists')
     if repo_checkout is not None and 'next_report' in attempt:
@@ -537,9 +570,9 @@ def _require_same_ref_ready(c, lane):
                                ref=ref, request=release)
     _, attempt = _read_attempt(c, retired)
     completion = _same_ref_ready_merge(attempt, ref)
-    if completion is None or {key: value for key, value in completion.items() if key != 'handoff'} != {
-            key: release[key] for key in ('kind', 'finished_ref', 'pr', 'merged_at', 'head_sha', 'committed_at')
-    }:
+    fields = ('kind', 'finished_ref', 'pr', 'merged_at', 'head_sha', 'committed_at',
+              'repo', 'pr_repo_id', 'source_branch')
+    if completion is None or any(completion.get(key) != release.get(key) for key in fields):
         raise ValueError('launch withheld: continuation requires recorded same-ref FRESH-READY for the retired PR')
     lane_completion.select_handoff(c, retired, next_ref=ref, boundary=release['merged_at'],
                                    comment_id=completion['handoff'])
@@ -766,7 +799,9 @@ def execute(c, args):
             _open(c, lane, slot, attempt, save)
             report = {'recorded': True}
         elif command == 'result':
-            report = _result(c, lane, slot, attempt, save, args.body)
+            report = _result(c, lane, slot, attempt, save, args.body, repo=getattr(args, 'repo', None),
+                             pr=getattr(args, 'pr', None), branch=getattr(args, 'branch', None),
+                             head=getattr(args, 'head', None))
         elif command in ('question', 'report'):
             report = _question(c, lane, slot, attempt, save, args)
         elif command == 'check':

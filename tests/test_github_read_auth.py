@@ -74,6 +74,22 @@ class ReadAuthTests(unittest.TestCase):
         self.assertEqual(self.client.request.call_args.args[2], expected)
         self.scope.request.assert_any_call('DELETE', '/installation/token')
 
+    def test_external_read_mints_only_target_token_and_refuses_other_installation(self):
+        target = {**self.c, 'repo': 'owner/consumer', '_external_github_read': True}
+        env, auth = github_auth.resolve(target)
+        self.assertEqual((env['GH_TOKEN'], auth['installation_id']), ('ghs_app_1', 42))
+        self.assertEqual([call.args[:3] for call in self.client.request.call_args_list], [
+            ('GET', '/repos/owner/consumer/installation'),
+            ('POST', '/app/installations/42/access_tokens',
+             {'repositories': ['consumer'], 'permissions': github_auth.READ_PERMISSIONS}),
+        ])
+        self.installation['id'] = 99
+        with patch.object(commands, '_execute') as gh:
+            result = watcher.watch(self.c, 7, repo='owner/other', timeout=2)
+        self.assertEqual(result['reason'], 'repo_identity_unavailable')
+        self.assertEqual(self.issued, 1)
+        gh.assert_not_called()
+
     def test_unresolved_repo_id_does_not_mint_read_token(self):
         rows = self.repositories['repositories']
         for fields in ({}, {'id': '1234'}, {'id': True}, {'id': 0}):

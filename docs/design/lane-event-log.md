@@ -373,7 +373,8 @@ fleet --config CONFIG launch NEXT --slot SLOT
 ```
 
 With `--pr`, the known merge must be attributable to this launch and its task
-thread must be settled without a `No-PR:` marker. Omit completion flags for an
+thread must be settled without a `No-PR:` marker. Omit completion flags for a
+[recorded external merge](#external-merge-settlement) or an
 investigation with an exact settled `No-PR:` result and matching live Pad item
 marked done, a `PARKED` lane with its exact recorded `thread parked` receipt,
 or a historical startup probe. Pending PARK does not qualify. An unfinished
@@ -522,6 +523,34 @@ The reducer retains shell residue and release transitions for manual recovery
 of legacy-style panes; `retire` does not send input to those panes. For a held
 disposable lane, retain the log and use [disposable reconcile](#disposable-reconcile),
 not another retire.
+
+#### External merge settlement
+
+In manual log mode, a builder can attribute an external GitHub.com merge to
+the current launch. This does not change the lane checkout or any publication
+gate. After the merge, pass the exact **source** branch and final PR head,
+not the merge commit:
+
+```sh
+fleet --config CONFIG thread result TASK-N --body 'Outcome, review and CI receipts' \
+  --repo OWNER/REPO --pr N --branch SOURCE_BRANCH --head FULL_SHA
+```
+
+Fleet checks the external repository ID against both PR repositories, the
+number, branch and head against GitHub, and the same 60-second post-launch
+margin for both the merge and final head commit. Fork PRs and `No-PR:` results
+do not qualify. On a result retry, use the same body and flags. The result
+records the external URL, repository ID, branch and head on the task thread
+and Pad. The GitHub read uses the [explicit watch's auth policy](../main/github-watch.md#watch-a-pr-in-another-repository).
+
+Omit `--pr` on the subsequent `thread ready NEXT` or `thread needs-next TASK-N`,
+and on Main's `retire --slot SLOT --launch ID`. These commands use the external
+merge already verified by that launch's result. A conflicting `--pr` refuses;
+a bare PR number without an external result still means the configured repo.
+Readiness still needs a concrete Pad handoff written at least 60 seconds after
+the merge. For same-ref `--continue-merged`, the new lane branch starts from
+the configured repo's verified `main`; the old lane HEAD must already be in
+that history. Fleet does not fetch or import the external branch into the lane.
 
 ### Disposable reconcile
 

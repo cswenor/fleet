@@ -49,7 +49,8 @@ def main():
     p.add_argument('--launch', required=True, dest='launch_id')
     pr = p.add_mutually_exclusive_group()
     pr.add_argument('--pr', type=int,
-                    help='known merged PR; omit for a Pad-done investigation, completed PARK or historical startup probe')
+                    help='known merged project PR; omit for an external merge recorded by thread result, '
+                         'Pad-done investigation, completed PARK or historical startup probe')
     pr.add_argument('--attest-pr', type=int, help='Run-bound Main attests the exact merged PR; requires --evidence')
     pr.add_argument('--attest-no-pr', action='store_true',
                     help='Run-bound Main attests a settled Pad-done attempt without a merge; requires --evidence')
@@ -103,6 +104,7 @@ def main():
     critical_commands.add_parser('list')
     p = sub.add_parser('watch-pr')
     p.add_argument('number', type=int)
+    p.add_argument('--repo', metavar='OWNER/REPO', help='watch a GitHub.com repository instead of the configured one')
     p.add_argument('--timeout', type=int, default=14400)
     p.add_argument('--interval', type=int, default=60)
     p.add_argument('--terminal', help='caller identity when ORCA_TERMINAL_HANDLE is unavailable')
@@ -156,6 +158,10 @@ def main():
     t = commands.add_parser('result')
     t.add_argument('ref')
     t.add_argument('--body', required=True)
+    t.add_argument('--repo', metavar='OWNER/REPO', help='attribute a merged external PR to this manual log-mode launch')
+    t.add_argument('--pr', type=int, help='external PR number (requires --repo, --branch and --head)')
+    t.add_argument('--branch', help='exact external source branch')
+    t.add_argument('--head', help='full final external PR head SHA')
     t = commands.add_parser('ready', help='report the next handoff after settling the current attempt')
     t.add_argument('ref', help='next Pad reference')
     t.add_argument('--body', default='')
@@ -263,6 +269,9 @@ def main():
                 raise ValueError('command unavailable in disposable log mode until full cutover')
         elif args.command == 'thread' and args.thread_command in ('ready', 'needs-next') and args.pr is not None:
             raise ValueError('thread ready/needs-next --pr is available only in disposable log mode')
+        elif (args.command == 'thread' and args.thread_command == 'result'
+              and any(v is not None for v in (args.repo, args.pr, args.branch, args.head))):
+            raise ValueError('external merge attribution requires manual disposable log mode')
         elif args.command == 'thread' and args.thread_command == 'parked' and args.repo_checkout is not None:
             raise ValueError('thread parked --repo-checkout is available only in manual disposable log mode')
         from . import github_usage
@@ -421,7 +430,7 @@ def main():
                 raise ValueError('watch-pr arguments must be positive')
             from .watcher import watch
             result = watch(c, args.number, args.timeout, args.interval,
-                           terminal=args.terminal, include_seen=args.include_seen)
+                           terminal=args.terminal, include_seen=args.include_seen, repo=args.repo)
             print(json.dumps(result))
             return {'github_budget_deferred': 5, 'snapshot_unavailable': 6}.get(result.get('event'), 0)
         if args.command == 'install-service':

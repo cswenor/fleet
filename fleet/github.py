@@ -403,6 +403,23 @@ def _pr_churn(p, reviews, comments):
             **({'divergence': divergence} if divergence is not None else {})}
 
 
+def external_repo(c, repo):
+    """Normalize an explicit GitHub.com target; the configured slug keeps its identity."""
+    if (not re.fullmatch(r'[A-Za-z0-9-]+/[A-Za-z0-9_.-]+', repo)
+            or repo.split('/')[1] in ('.', '..')):
+        raise ValueError('expected GitHub repository as OWNER/REPO')
+    if repo.casefold() == c['repo'].casefold():
+        return c['repo']
+    return repo.lower()
+
+
+def require_named_repo_id(metadata, repo):
+    repo_id = github_com_repo_id(metadata)
+    if not repo_id or str(metadata.get('full_name', '')).casefold() != repo.casefold():
+        raise CommandError('GitHub repository ID unavailable or repository name changed')
+    return repo_id
+
+
 def github_com_repo_id(metadata):
     # Stock gh can also collect from an Enterprise host; its numeric IDs
     # are not comparable with github.com's.

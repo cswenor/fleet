@@ -3283,6 +3283,25 @@ class BranchPreparationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'next-piece branch already exists'):
             self.prepare()
 
+    def test_external_continuation_does_not_import_external_head_or_discard_lane_work(self):
+        slug = 'task-123-previous'
+        self.git('switch', '-c', slug)
+        self.git('commit', '--allow-empty', '-m', 'unpublished lane commit')
+        unpublished = self.git('rev-parse', 'HEAD')
+        merge = {'launch_id': '100', 'repo_id': 123, 'pr_repo_id': 456, 'head_sha': 'f' * 40}
+
+        # The fixture has a local origin; retain real fetch, ancestry and checkout.
+        with patch.object(launcher, '_check_launch_origin'):
+            with self.assertRaisesRegex(ValueError, 'unpublished|unpushed work'):
+                self.prepare(merged_piece=merge)
+            self.assertEqual(self.git('branch', '--show-current').strip(), slug)
+            self.assertEqual(self.git('rev-parse', 'HEAD'), unpublished)
+
+            self.git('push', 'origin', 'HEAD:main')
+            piece = self.prepare(merged_piece=merge)
+        self.assertEqual(piece, 'task-123-piece-100')
+        self.assertEqual(self.git('rev-parse', 'HEAD'), unpublished)
+
     def test_next_piece_fetch_does_not_apply_configured_local_branch_mapping(self):
         piece = self.plan_piece(retired=True)
         self.git('switch', 'main')

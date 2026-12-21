@@ -112,7 +112,12 @@ def _completion(c, lane, pr, *, attestation=None, match_ready_pr=False):
     result = attempt.get('result', {})
     if 'settled_at' not in result:
         raise ValueError('retirement requires the exact canonical attempt to be settled')
-    if attestation is not None:
+    external = lane_threads._external_completion(c, lane, result, pr)
+    if external is not None:
+        if attestation is not None:
+            raise ValueError('canonical external merge cannot be replaced by attestation')
+        proof = external
+    elif attestation is not None:
         if not result.get('recorded') or not result.get('message_id'):
             raise ValueError('attested retirement requires the recorded canonical result message')
         proof = (select_attested_no_pr(c, lane, settled_at=result['settled_at']) if pr is None

@@ -685,8 +685,10 @@ older failure with unresolved newer candidates is deferred. Queue position,
 state and synthetic-head check/job progress still wake the watch; merged/closed
 and proven group failure/ejection remain observable without extra GitHub reads.
 
-With no App configured, the ID lookup uses stock `gh`; only the supervisor
-supplies PR evidence. If a configured App cannot establish the repository ID,
+For the configured repo, with no App the ID lookup uses stock `gh` and only
+the supervisor supplies PR evidence. To watch a different GitHub.com repo, use
+[`watch-pr N --repo OWNER/REPO`](docs/main/github-watch.md#watch-a-pr-in-another-repository);
+that watch reads the target directly. If a configured App cannot establish the repository ID,
 the watch fails closed without switching to stock credentials. After three missed cycles
 plus 15 seconds, or the requested watch timeout while still waiting, it returns
 `snapshot_unavailable` (exit 6). Missing/malformed snapshots get a bounded wait

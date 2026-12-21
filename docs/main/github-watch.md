@@ -64,6 +64,23 @@ replace the full PR watcher with those or retired `pr-wait.sh` scripts. No model
 See the [stock omp/gh audit](../stock-omp-gh-audit.md) for what stock watches
 cover and why Fleet keeps the whole-PR watcher.
 
+### Watch a PR in another repository
+
+Keep the launch config and specify the GitHub.com repository explicitly:
+
+```sh
+fleet --config CONFIG watch-pr N --repo OWNER/REPO --timeout 540
+```
+
+Keep re-arming it with the same `--repo`. The watch verifies the target repository
+ID and reads the PR directly; it never uses the launch project's snapshot.
+Check, review, queue and terminal events and exit codes are unchanged. Without a
+configured App it uses stock `gh` credentials; with an App it uses only the
+configured installation, with a read-only token scoped to the target repository.
+Missing App access does not fall back to stock. The explicit watch neither
+changes publication policy nor attributes the PR to the launch by itself.
+See [external merge settlement](../design/lane-event-log.md#external-merge-settlement).
+
 ### Review Bot PRs from a Fleet lane
 
 Only the [Main-approved log-mode bot procedure](launch-builders.md#review-bot-tasks-from-a-fleet-lane)
