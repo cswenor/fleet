@@ -127,7 +127,7 @@ observe the exact clean prompt before guarded launch. Any mismatch/failure withh
 at `shell-verified-with-residue`: inspect the receipt and manually verify/clear
 the line, never retry Ctrl-U, `/exit` or restart. Normal launch remains prompt-only.
 
-In log mode, use [`retire` (including `--attest-no-pr`) then `launch`](../design/lane-event-log.md#disposable-log-mode-retire-and-launch), not `restart`.
+In log mode, use [`retire` then `launch`](../design/lane-event-log.md#disposable-log-mode-retire-and-launch), not `restart`. [Cut-off session log](../design/lane-event-log.md#disposable-builder-with-a-cut-off-session-log).
 
 For an owner hold, [abandon an unpublished launch](../design/lane-event-log.md#abandon-an-unpublished-launch-under-an-owner-hold)
 with `retire --abandon-unpublished --evidence TEXT`. Run-bound Main only; the Pad task stays open.

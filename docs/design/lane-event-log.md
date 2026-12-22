@@ -363,6 +363,21 @@ and then OMP. The launch request records this process model. Retirement also
 verifies via Linux `/proc` that OMP leads the foreground controlling PTY
 session, not a foreground job under a returning shell.
 
+### Disposable builder with a cut-off session log
+
+When omp refuses offline lease re-enrollment, `/exit` can refuse to close the
+session even after the builder finishes. If the final assistant stop is missing,
+ordinary `retire` can instead close the exact pane once. It requires the
+foreground process's matching persistence error, an unchanged session log at
+or before that first error, and a later recorded PARK or canonical settlement
+with a verified merge or no-PR completion. The idle, lease and publication
+checks still apply. The retire intent records the error time, last event time
+and log digest. Normal final stops still use `/exit`.
+
+If the close outcome is uncertain, use `reconcile` at the recorded sequence.
+It requires the recorded process to be gone and the pane absent from a complete
+local roster. It never repeats the close; do not close the pane by hand.
+
 ### Disposable log-mode retire and launch
 
 Run from the configured Main terminal after the builder settles and stops:

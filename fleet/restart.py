@@ -487,7 +487,41 @@ def _session_log(record, *, purpose):
     return log
 
 
-def _session(record, slot, previous=None, *, stopped=None, error_ended=False):
+def _lease_cutoff(log, session, process, events, completed_at):
+    """Recognize only the offline re-enrollment failure of this live writer."""
+    now = time.time()
+    started = now - time.clock_gettime(time.CLOCK_BOOTTIME) + (int(process['start']) + 1) / os.sysconf('SC_CLK_TCK')
+    first = None
+    try:
+        for path in (Path.home() / '.omp' / 'logs').glob(f"omp.*.{process['pid']}.log"):
+            with path.open('rb') as lines:
+                for line in lines:
+                    if b'Session persistence error.' not in line:
+                        continue
+                    row = json.loads(line)
+                    if (row.get('message'), row.get('level'), row.get('pid'),
+                        row.get('sessionId'), row.get('sessionFile'), row.get('error')) != (
+                            'Session persistence error.', 'error', process['pid'], session, str(log),
+                            f'Another writer holds session:{session}; cannot enroll an offline session'):
+                        continue
+                    stamp = health._event_time(row['timestamp'])
+                    if stamp > started and (first is None or stamp < first):
+                        first = stamp
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if first is None:
+        return None
+    try:
+        last = max(health._event_time(event['timestamp']) for event in events
+                   if event.get('type') != 'title' or 'timestamp' in event)
+        if completed_at is not None and last <= first < completed_at <= now:
+            return {'error_at': first, 'last_event_at': last}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return {}
+
+
+def _session(record, slot, previous=None, *, stopped=None, error_ended=False, unfinished=None):
     if not record.get('session_dir'):
         raise ValueError('launch record has no session directory; manual reconciliation required')
     log = _session_log(record, purpose='launch')
@@ -501,12 +535,20 @@ def _session(record, slot, previous=None, *, stopped=None, error_ended=False):
         raise ValueError('session log does not belong to this slot')
     if 'session_id' in record and headers[0].get('id') != record['session_id']:
         raise ValueError('session log header does not match the recorded session ID')
-    if stopped is None:
-        _final_stop(events, reason='error' if error_ended else 'stop')
-    elif stopped.get('session') != headers[0].get('id'):
-        raise ValueError('stop journal belongs to a different session')
     proof = {'path': str(log), 'id': headers[0]['id'],
              'digest': hashlib.sha256(data).hexdigest(), 'size': len(data)}
+    if stopped is None:
+        try:
+            _final_stop(events, reason='error' if error_ended else 'stop')
+        except ValueError as exc:
+            cutoff = unfinished(log, proof['id'], events) if unfinished is not None else None
+            if cutoff is None:
+                raise
+            if not cutoff:
+                raise ValueError(f'{exc}. Persistence error found, but log cutoff or later completion is unproven.') from None
+            proof['lease_cutoff'] = {**cutoff, 'digest': proof['digest']}
+    elif stopped.get('session') != headers[0].get('id'):
+        raise ValueError('stop journal belongs to a different session')
     for event in events:
         if event.get('type') == 'model_change':
             proof['model'] = event.get('model')
@@ -596,15 +638,33 @@ def _idle_pane(c, record, tree, handle, *, error_ended):
         raise ValueError('exact-pane agent is running, interrupted, or unknown')
 
 
-def _idle(c, record, tree, handle, previous=None, *, stopped=None, error_ended=False):
-    _idle_pane(c, record, tree, handle, error_ended=error_ended)
-    proof = _session(record, tree['path'], previous, stopped=stopped, error_ended=error_ended)
+def _idle(c, record, tree, handle, previous=None, *, stopped=None, error_ended=False, cutoff_boundary=None):
+    cutoff_process = None
+
+    def unfinished(log, session, events):
+        nonlocal cutoff_process
+        try:
+            process = _foreground(c, record, tree['path'], handle)
+        except ValueError:
+            return None
+        if cutoff_process is not None and cutoff_process != process:
+            raise ValueError('retirement evidence changed; input withheld')
+        cutoff_process = process
+        return _lease_cutoff(log, session, process, events, cutoff_boundary)
+
+    def session_proof(previous):
+        _idle_pane(c, record, tree, handle, error_ended=error_ended)
+        return _session(record, tree['path'], previous, stopped=stopped, error_ended=error_ended,
+                        unfinished=unfinished if cutoff_boundary is not None else None)
+
+    proof = session_proof(previous)
     if _require_omp_lease(c['root'], proof['id'],
                           'recorded session is no longer positively owned by a live omp process',
                           retry_safe=True):
-        _idle_pane(c, record, tree, handle, error_ended=error_ended)
-        proof = _session(record, tree['path'], proof, stopped=stopped, error_ended=error_ended)
+        proof = session_proof(proof)
     proof['process'] = _foreground(c, record, tree['path'], handle)
+    if cutoff_process is not None and cutoff_process != proof['process']:
+        raise ValueError('retirement evidence changed; input withheld')
     if stopped is not None and stopped.get('process') != proof['process']:
         raise ValueError('stop journal belongs to a different process')
     return proof

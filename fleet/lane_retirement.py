@@ -1,4 +1,5 @@
 """Guarded retirement of a disposable log-mode launch."""
+from hashlib import sha256
 from pathlib import Path
 import re
 import sys
@@ -72,21 +73,44 @@ def _settle(log, pending, proof):
     }, expected_seq=pending.seq)
 
 
+_CLOSE_SOURCE = 'orca_local_roster_and_process_exit'
+
+
+def _closed_pane(c, lane, tree, process):
+    roster = orca(c, 'terminal', 'list', '--environment', 'local', '--limit', '1000', timeout=15)
+    rows = roster.get('terminals')
+    if (not isinstance(rows, list) or roster.get('truncated') is not False or roster.get('errors')
+            or roster.get('totalCount') != len(rows)
+            or roster.get('hostScope') != {'hostIds': ['local'], 'omittedHostIds': []}
+            or any(not isinstance(row, dict) or row.get('executionHostId') != 'local'
+                   or not row.get('handle') or not row.get('incarnationId')
+                   or row['handle'] == lane.terminal or row['incarnationId'] == lane.incarnation
+                   or row.get('worktreeId') == tree['id'] or 'worktreePath' not in row
+                   or (row['worktreePath'] is not None and Path(row['worktreePath']).resolve() == Path(tree['path']))
+                   for row in rows)
+            or not _process_exited(process)):
+        raise ValueError('exact pane closure or process exit unconfirmed; do not close again; reconcile required')
+    return {'source': _CLOSE_SOURCE, 'process': process}
+
+
 def _release(c, log, settled, tree, *, previous=None):
-    closed = _terminal(c, settled, tree, active=False)
+    exit_proof = settled.evidence['proof']
+    pane_close = exit_proof.get('source') == _CLOSE_SOURCE
+    closed = None if pane_close else _terminal(c, settled, tree, active=False)
     fresh = health.collect(c)
-    if ((previous is not None and (closed['tabId'], closed['leafId']) != previous)
+    if ((previous is not None and closed is not None and (closed['tabId'], closed['leafId']) != previous)
             or _exact_tree(fresh, tree['path'])['id'] != tree['id']
             or any(pane['path'] == tree['path'] for pane in fresh['panes'])):
         raise ValueError('exact exited pane or slot vacancy unconfirmed; reconcile required')
+    proof = (_closed_pane(c, settled, tree, exit_proof['process']) if pane_close else
+             {'source': 'orca_terminal_show_and_inventory', 'tab': closed['tabId'], 'leaf': closed['leafId']})
     return log.append('release', {'launch_id': settled.launch_id, 'shell': {
         **_exact(settled), 'observed_slot': settled.slot, 'observed_seq': settled.seq,
-        'state': 'WITNESSED-CLOSED', 'proof': {'source': 'orca_terminal_show_and_inventory',
-                                             'tab': closed['tabId'], 'leaf': closed['leafId']},
+        'state': 'WITNESSED-CLOSED', 'proof': proof,
     }}, expected_seq=settled.seq)
 
 
-def _completion(c, lane, pr, *, attestation=None, match_ready_pr=False):
+def _completion(c, lane, pr, *, attestation=None, match_ready_pr=False, cutoff_boundary=False):
     parked = lane.phase == 'PARKED'
     _, attempt = lane_threads._read_attempt(c, lane, parked_replay=parked)
     if parked:
@@ -99,7 +123,8 @@ def _completion(c, lane, pr, *, attestation=None, match_ready_pr=False):
                 or receipt.get('resume_note') != lane.park['resume_note']):
             raise ValueError('retirement requires the exact recorded PARK receipt')
         return {'kind': 'park', 'finished_ref': lane.ref, 'launch_id': lane.launch_id,
-                'resume_note': receipt['resume_note']}
+                'resume_note': receipt['resume_note'],
+                **({'cutoff_boundary': lane.last_event_at} if cutoff_boundary else {})}
     if 'park' in attempt:
         raise ValueError('PARK in progress; resume the same receipt before retirement')
     # The probe launcher never recorded a Run. Every actual task launch does.
@@ -138,7 +163,8 @@ def _completion(c, lane, pr, *, attestation=None, match_ready_pr=False):
     bindings = ('repo_id', 'pad_workspace', 'pad_workspace_id', 'pad_item_id')
     if not all(lane.request.get(key) for key in bindings):
         raise ValueError('retirement requires repository and Pad identities recorded at launch')
-    return {**proof, 'launch_id': lane.launch_id, **{key: lane.request[key] for key in bindings}}
+    return {**proof, 'launch_id': lane.launch_id, **{key: lane.request[key] for key in bindings},
+            **({'cutoff_boundary': result['settled_at']} if cutoff_boundary else {})}
 
 
 def _require_publication_quiescent(c, lane, *, verified_pr):
@@ -391,7 +417,9 @@ def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, e
             raise ValueError('retire cannot target the coordinator terminal')
         # Finish remote reads before proving the composer is idle.
         completion = (None if error_ended or abandon_unpublished else
-                      _completion(c, lane, pr, attestation=attestation, match_ready_pr=True))
+                      _completion(c, lane, pr, attestation=attestation, match_ready_pr=True,
+                                  cutoff_boundary=attestation is None))
+        cutoff_boundary = completion.pop('cutoff_boundary', None) if completion else None
         if not abandon_unpublished and (lane.request.get('auto_merge')
                                         or c.get('publication', {}).get('mode') == 'auto_merge'):
             _require_publication_quiescent(c, lane, verified_pr=pr is not None)
@@ -417,9 +445,21 @@ def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, e
         if error_ended or abandon_unpublished:
             threads._require_unbound(c, lane.terminal)
         kwargs = {'error_ended': True} if error_ended else {}
-        proof = _idle(c, _process_record(lane), tree, lane.terminal, **kwargs)
+        if cutoff_boundary is not None:
+            kwargs['cutoff_boundary'] = cutoff_boundary
+        record = _process_record(lane)
+        proof = _idle(c, record, tree, lane.terminal, **kwargs)
         process = proof['process']
         intent = {**_exact(lane), 'mode': 'exit', 'slot': lane.slot, 'process': process}
+        cutoff = proof.get('lease_cutoff')
+        if cutoff is not None:
+            current = _terminal(c, lane, tree, active=True)
+            fresh = _idle(c, record, tree, lane.terminal, previous=proof, **kwargs)
+            if ((current['tabId'], current['leafId']) != (terminal['tabId'], terminal['leafId'])
+                    or fresh.get('lease_cutoff') != cutoff or fresh['process'] != process
+                    or sha256(Path(fresh['path']).read_bytes()).hexdigest() != cutoff['digest']):
+                raise ValueError('retirement evidence changed; pane close withheld')
+            intent.update(mode='close', lease_cutoff=cutoff)
         if error_proof is not None:
             intent['error_ended'] = {**error_proof, 'session_digest': proof['digest']}
         if completion is not None:
@@ -427,6 +467,18 @@ def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, e
         if abandon_proof is not None:
             intent['abandoned_unpublished'] = abandon_proof
         pending = log.append('retire_intent', {'launch_id': launch_id, 'intent': intent}, expected_seq=lane.seq)
+        if cutoff is not None:
+            try:
+                reply = orca(c, 'terminal', 'close', '--terminal', lane.terminal, timeout=15)
+            except (CommandError, OSError) as exc:
+                raise ValueError('close outcome unknown; do not close again; reconcile required') from exc
+            close = reply.get('close') if isinstance(reply, dict) else None
+            if (not isinstance(close, dict) or close.get('handle') != lane.terminal or close.get('tabId') != terminal['tabId']
+                    or close.get('ptyKilled') is not True):
+                raise ValueError('close reply unconfirmed; do not close again; reconcile required')
+            settled = _settle(log, pending, _closed_pane(c, pending, tree, process))
+            released = _release(c, log, settled, tree)
+            return {'launch_id': launch_id, 'terminal': lane.terminal, 'phase': released.phase, 'seq': released.seq}
         try:
             result = orca(c, 'terminal', 'send', '--terminal', lane.terminal, '--text', '/exit', '--enter')
         except (CommandError, OSError) as exc:

@@ -204,9 +204,12 @@ def _validate_action(current, slot, kind, payload):
             raise LaneLogError('dispatch intent requires create or reuse mode')
         if mode == 'reuse' and not all(_text(intent.get(key)) for key in ('terminal', 'incarnation')):
             raise LaneLogError('reuse requires exact terminal and incarnation')
-    elif (mode != 'exit' or intent.get('terminal') != current.terminal
+    elif (mode not in ('exit', 'close') or intent.get('terminal') != current.terminal
           or intent.get('incarnation') != current.incarnation):
         raise LaneLogError('exit intent must name the exact terminal and incarnation')
+    elif mode == 'close' and not all(isinstance(intent.get(key), dict) and intent[key]
+                                    for key in ('process', 'completion', 'lease_cutoff')):
+        raise LaneLogError('close intent requires process, completion and lease cutoff evidence')
 
 
 def _validate_observation(current, observation, slot):
