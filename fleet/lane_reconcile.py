@@ -84,8 +84,11 @@ def reconcile(c, slot, launch_id, seq):
                 process = lane.intent.get('process')
                 if not process:
                     raise ValueError('retirement reconciliation lacks the intent-bound process')
-                proof = lane_retirement._wait_exited(c, lane, process)
-                lane_retirement._terminal(c, lane, tree, active=False)
+                if lane.intent['mode'] == 'close':
+                    proof = lane_retirement._closed_pane(c, lane, tree, process)
+                else:
+                    proof = lane_retirement._wait_exited(c, lane, process)
+                    lane_retirement._terminal(c, lane, tree, active=False)
                 updated = lane_retirement._settle(log, lane, proof)
             elif lane.phase == 'SETTLED':
                 updated = lane_retirement._release(c, log, lane, tree)

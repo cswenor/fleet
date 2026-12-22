@@ -1,6 +1,7 @@
 from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from io import StringIO
 import json
 import tempfile
@@ -10,7 +11,8 @@ import sys
 import time
 from unittest.mock import patch
 
-from fleet import cli, lane_completion, lane_reconcile, lane_retirement, lane_threads, lanelog, launcher, state
+from fleet import cli, commands, lane_completion, lane_reconcile, lane_retirement, lane_threads, lanelog, launcher
+from fleet import restart, state
 from fleet.commands import CommandError, run
 
 
@@ -89,8 +91,9 @@ class LaneRetirementTests(unittest.TestCase):
             return lanelog.fold(lines)
 
     def exited(self, process):
-        self.assertEqual(self.fold().phase, 'RETIRING')
-        self.assertEqual(self.fold().intent['process'], process)
+        lane = self.fold()
+        receipt = lane.evidence['proof'] if lane.phase == 'SETTLED' else lane.intent
+        self.assertEqual(receipt['process'], process)
         return self.pty_exited
 
     def native(self, c, *args):
@@ -755,7 +758,7 @@ class LaneRetirementTests(unittest.TestCase):
             timeline.append('pad')
             return {'workspace_id': 'workspace', 'id': 'item', 'fields': {'status': 'done'}}
 
-        def prove_idle(*args):
+        def prove_idle(*args, **kwargs):
             timeline.append('idle')
             return {'process': self.process}
 
@@ -803,6 +806,201 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.retire(pr=None)['phase'], 'FREE')
         self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
         self.assertIsNone(self.fold().released_completion)
+
+    def cutoff_fixture(self, *, write_error=True):
+        self.journal_log = self.session_dir / 'session_uuid.jsonl'
+        self.logs = Path(self.slot) / '.omp' / 'logs'
+        self.logs.mkdir(parents=True)
+        self.now = self.merge['merged_at'] + 10
+        self.error_at = self.now - 20
+        self.stamp = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat()
+        self.header = {'type': 'session', 'id': 'uuid', 'cwd': self.slot, 'timestamp': self.stamp(self.now - 30)}
+        self.write_session(self.now - 21)
+        self.error = {'message': 'Session persistence error.', 'level': 'error', 'pid': 24,
+                      'sessionId': 'uuid', 'sessionFile': str(self.journal_log),
+                      'error': 'Another writer holds session:uuid; cannot enroll an offline session',
+                      'timestamp': datetime.fromtimestamp(self.error_at, timezone(timedelta(hours=1))).isoformat()}
+        if write_error:
+            self.write_error(self.error)
+        self.roster = {'terminals': [], 'truncated': False, 'totalCount': 0,
+                       'hostScope': {'hostIds': ['local'], 'omittedHostIds': []}}
+        self.close_error = None
+        self.terminal['agentIdentity'] = 'omp'
+        self.idle.side_effect = restart._idle
+        self.enterContext(patch.object(lane_retirement, 'orca', side_effect=self.cutoff_native))
+        self.enterContext(patch.object(restart, 'orca', side_effect=self.cutoff_native))
+        self.enterContext(patch.object(commands, 'json_run', return_value={'held': ['uuid'], 'unknown': []}))
+        self.enterContext(patch.object(restart, '_foreground', return_value=self.process))
+        self.enterContext(patch.object(restart, 'Path', wraps=Path))
+        restart.Path.home.return_value = Path(self.slot)
+        self.enterContext(patch.object(restart.time, 'clock_gettime', return_value=40))
+        self.enterContext(patch.object(restart.time, 'time', side_effect=lambda: self.now))
+
+    def write_error(self, row, day='2026-12-21'):
+        (self.logs / f'omp.{day}.24.log').write_text(json.dumps(row) + '\n')
+
+    def write_session(self, stamp, *, reason='toolUse'):
+        event = {'type': 'message', 'timestamp': self.stamp(stamp),
+                 'message': {'role': 'assistant', 'stopReason': reason}}
+        self.journal_log.write_text(''.join(json.dumps(row) + '\n' for row in (self.header, event)))
+
+    def cutoff_native(self, c, *args, **kwargs):
+        match args[:2]:
+            case ('terminal', 'close'):
+                self.assertEqual(args, ('terminal', 'close', '--terminal', 'pane'))
+                self.actions.append(('close',))
+                self.assertEqual(self.fold().phase, 'RETIRING')
+                self.intent = self.fold().intent
+                self.assertEqual(self.intent['mode'], 'close')
+                self.inventory = {**self.inventory, 'panes': []}
+                if self.close_error:
+                    raise self.close_error
+                return {'close': {'handle': 'pane', 'tabId': 'tab', 'ptyKilled': True}}
+            case ('terminal', 'list'):
+                return self.roster
+            case ('terminal', 'read'):
+                return {'terminal': {'tail': []}}
+            case ('worktree', 'ps'):
+                agent = {'paneKey': 'tab:leaf', 'agentType': 'omp', 'state': 'done',
+                         'programStatus': {'state': 'done'}}
+                return {'worktrees': [{'worktreeId': 'worktree', 'agents': [agent]}]}
+            case _:
+                return self.native(c, *args)
+
+    def test_lease_cutoff_closes_finished_merge(self):
+        self.cutoff_fixture()
+        lane = self.fold()
+        self.write_error({**self.error, 'timestamp': self.stamp(self.now - 5)}, day='2026-12-22')
+        with patch.object(restart.health, 'omp_ui', return_value='idle'):
+            self.assertEqual(self.retire()['phase'], 'FREE')
+        self.assertEqual(self.actions, [('close',)])
+        self.assertEqual(self.intent['lease_cutoff'], {
+            'error_at': self.error_at, 'last_event_at': self.now - 21,
+            'digest': sha256(self.journal_log.read_bytes()).hexdigest(),
+        })
+        self.assertEqual(self.fold().released_completion['pr'], 42)
+        self.assertEqual(self.fold().released_merge_attempt, (
+            lane.launch_id, lane.seq, lane.session_id, lane.terminal, lane.incarnation,
+        ))
+
+    def test_lease_cutoff_closes_recorded_investigation(self):
+        self.cutoff_fixture()
+        self.record_investigation('No-PR: no defect found')
+        item = {'workspace_id': 'workspace', 'id': 'item', 'fields': {'status': 'done'}}
+        with (patch.object(lane_completion, '_require_clock'),
+              patch.object(lane_completion, 'json_run', return_value=item),
+              patch.object(restart.health, 'omp_ui', return_value='idle')):
+            self.assertEqual(self.retire(pr=None)['phase'], 'FREE')
+        self.assertEqual(self.actions, [('close',)])
+        self.assertEqual(self.fold().released_completion['kind'], 'investigation')
+        self.assertIsNone(self.fold().released_merge_attempt)
+
+    def test_lease_cutoff_closes_recorded_park(self):
+        self.cutoff_fixture()
+        with patch.object(lanelog, 'datetime', wraps=datetime) as journal_clock:
+            journal_clock.now.return_value = datetime.fromtimestamp(self.now - 10, timezone.utc)
+            self.record_park()
+        with patch.object(restart.health, 'omp_ui', return_value='idle'):
+            self.assertEqual(self.retire(pr=None)['phase'], 'FREE')
+        self.assertEqual(self.actions, [('close',)])
+        self.assertEqual(self.fold().released_completion['kind'], 'park')
+
+    def test_lease_cutoff_refuses_unproven_error_chronology(self):
+        self.cutoff_fixture(write_error=False)
+        with patch.object(restart.health, 'omp_ui', return_value='idle'):
+            for updates in (None, {'sessionId': 'other'}, {'sessionFile': '/other.jsonl'}, {'pid': 25},
+                            {'timestamp': self.stamp(self.now - 41)}):
+                with self.subTest(updates=updates):
+                    if updates:
+                        self.write_error({**self.error, **updates})
+                    with self.assertRaisesRegex(ValueError, 'unfinished$'):
+                        self.retire()
+            self.write_error(self.error)
+            self.write_error({**self.error, 'timestamp': self.stamp(self.now - 15)}, day='2026-12-22')
+            self.write_session(self.now - 19)
+            with self.assertRaisesRegex(ValueError, 'log cutoff or later completion is unproven'):
+                self.retire()
+            self.write_session(self.now - 21)
+            self.write_error({**self.error, 'timestamp': self.stamp(self.now - 9)})
+            self.write_error({**self.error, 'timestamp': self.stamp(self.now - 8)}, day='2026-12-22')
+            with self.assertRaisesRegex(ValueError, 'log cutoff or later completion is unproven'):
+                self.retire()
+        self.assertEqual((self.fold().phase, self.actions), ('STARTED', []))
+
+    def test_resumed_log_with_final_stop_uses_normal_exit(self):
+        self.cutoff_fixture()
+        self.write_session(self.now - 15, reason='stop')
+        with patch.object(restart.health, 'omp_ui', return_value='idle'):
+            self.assertEqual(self.retire()['phase'], 'FREE')
+        self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
+
+    def test_changed_frozen_session_or_pane_refuses_before_close(self):
+        self.cutoff_fixture()
+
+        def recheck(*args, **kwargs):
+            proof = restart._idle(*args, **kwargs)
+            if 'previous' not in kwargs:
+                self.terminal['incarnationId'] = 'changed'
+            return proof
+
+        self.idle.side_effect = recheck
+        with patch.object(restart.health, 'omp_ui', return_value='idle'):
+            with self.assertRaisesRegex(ValueError, 'pane disconnected, changed or unknown'):
+                self.retire()
+            self.terminal['incarnationId'] = 'inc'
+
+            def append_on_recheck(*args, **kwargs):
+                proof = restart._idle(*args, **kwargs)
+                if 'previous' in kwargs:
+                    with self.journal_log.open('a') as log:
+                        log.write(json.dumps({'type': 'title_change', 'timestamp': self.stamp(self.now)}) + '\n')
+                return proof
+
+            self.idle.side_effect = append_on_recheck
+            with self.assertRaisesRegex(ValueError, 'evidence changed'):
+                self.retire()
+        self.assertEqual((self.fold().phase, self.actions), ('STARTED', []))
+
+    def test_unknown_close_reconciles_only_after_complete_roster_and_process_exit(self):
+        self.cutoff_fixture()
+        lane = self.fold()
+        self.close_error = CommandError('lost close reply')
+        self.pty_exited = False
+        with patch.object(restart.health, 'omp_ui', return_value='idle'):
+            with self.assertRaisesRegex(ValueError, 'close outcome unknown'):
+                self.retire()
+        self.assertEqual((self.fold().phase, self.actions), ('RETIRING', [('close',)]))
+        with self.assertRaisesRegex(ValueError, 'process exit unconfirmed'):
+            self.reconcile(6)
+        self.pty_exited = True
+        self.roster['truncated'] = True
+        with self.assertRaisesRegex(ValueError, 'closure.*unconfirmed'):
+            self.reconcile(6)
+        self.roster['truncated'] = False
+        self.roster['terminals'] = [{
+            'executionHostId': 'local', 'handle': 'pane', 'incarnationId': 'inc',
+            'worktreeId': 'worktree', 'worktreePath': self.slot,
+        }]
+        self.roster['totalCount'] = 1
+        with self.assertRaisesRegex(ValueError, 'closure.*unconfirmed'):
+            self.reconcile(6)
+        self.roster.update(terminals=[], totalCount=0)
+        self.assertEqual(self.reconcile(6)['phase'], 'SETTLED')
+        self.assertEqual(self.fold().evidence['disposition'], 'EXITED')
+        self.assertEqual(self.fold().evidence['proof']['source'], lane_retirement._CLOSE_SOURCE)
+        self.assertEqual(self.reconcile(7)['phase'], 'FREE')
+        self.assertEqual(self.actions, [('close',)])
+        self.assertEqual(self.fold().released_merge_attempt, (
+            lane.launch_id, lane.seq, lane.session_id, lane.terminal, lane.incarnation,
+        ))
+
+    def test_accepted_close_does_not_settle_while_process_lives(self):
+        self.cutoff_fixture()
+        self.pty_exited = False
+        with patch.object(restart.health, 'omp_ui', return_value='idle'):
+            with self.assertRaisesRegex(ValueError, 'process exit unconfirmed'):
+                self.retire()
+        self.assertEqual((self.fold().phase, self.actions), ('RETIRING', [('close',)]))
 
     def assert_successor_rejects_other_slots(self):
         other = str(Path(self.slot) / 'other')

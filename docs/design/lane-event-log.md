@@ -363,6 +363,21 @@ and then OMP. The launch request records this process model. Retirement also
 verifies via Linux `/proc` that OMP leads the foreground controlling PTY
 session, not a foreground job under a returning shell.
 
+### Disposable builder with a cut-off session log
+
+When omp refuses offline lease re-enrollment, `/exit` can refuse to close the
+session even after the builder finishes. If the final assistant stop is missing,
+ordinary `retire` can instead close the exact pane once. It requires the
+foreground process's matching persistence error, an unchanged session log at
+or before that first error, and a later recorded PARK or canonical settlement
+with a verified merge or no-PR completion. The idle, lease and publication
+checks still apply. The retire intent records the error time, last event time
+and log digest. Normal final stops still use `/exit`.
+
+If the close outcome is uncertain, use `reconcile` at the recorded sequence.
+It requires the recorded process to be gone and the pane absent from a complete
+local roster. It never repeats the close; do not close the pane by hand.
+
 ### Disposable log-mode retire and launch
 
 Run from the configured Main terminal after the builder settles and stops:
@@ -568,8 +583,8 @@ hooks. It uses only imported, create-only exec-OMP launches:
 | `RESERVED` | No committed dispatch intent: cancel. |
 | `DISPATCHING` | Sole exact worktree pane, approved foreground OMP and exact session journal: reconcile acceptance. |
 | `DISPATCHED`, `UNCONFIRMED` | Same evidence for the recorded pane/incarnation: reconcile startup. |
-| `RETIRING` | Normal-zero terminal exit, exact intent-bound process gone on the same boot, and the same disconnected pane: settle exit, not delivery. |
-| `SETTLED` | Observe the disconnected incarnation and a vacant worktree anew: release. [Outside-exit settlements](../main/outside-exit.md#reference-append-sequence) must instead resume through the owner-approved checklist and reference script. |
+| `RETIRING` | Exact intent-bound process gone on the same boot. For `/exit`, also require normal-zero exit and the same disconnected pane; for a lease-cutoff close, require the pane absent from the complete local roster. Settle exit, not delivery. |
+| `SETTLED` | Recheck worktree vacancy and the mode-specific pane witness before release. [Outside-exit settlements](../main/outside-exit.md#reference-append-sequence) must instead resume through the owner-approved checklist and reference script. |
 
 For lost creates, the exact OMP session header's UTC time must fall between
 committed dispatch intent and recovery append. It is the conservative historical

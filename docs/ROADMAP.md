@@ -139,6 +139,11 @@ unanswered omp session lease within a bounded window. Unknown never authorizes
 input; retirement and stop refresh mutable target proof after retries.
 Installation remains Main-owned.
 
+**TASK-681:** Guarded log-mode retirement can [close a finished pane whose
+session log stopped on an omp lease error](design/lane-event-log.md#disposable-builder-with-a-cut-off-session-log).
+The intent records the cutoff proof; reconciliation observes process exit and
+pane removal without repeating the close. Main owns consumer rollout.
+
 **TASK-679:** Disposable builder prompts distinguish the [external PR watch prerequisite](design/lane-event-log.md#disposable-supervisor-projection)
 from the configured repository's snapshot rule. Watch behavior and publication
 gates are unchanged.
