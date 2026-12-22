@@ -11,8 +11,8 @@ import tempfile
 import unittest
 from unittest.mock import DEFAULT, patch
 
-from fleet import cli, lane_completion, lane_retirement, lane_threads, lanelog, launcher, mailbox, state
-from fleet.commands import run
+from fleet import cli, commands, lane_completion, lane_retirement, lane_threads, lanelog, launcher, mailbox, state
+from fleet.commands import CommandError, run
 
 
 class LaneThreadTests(unittest.TestCase):
@@ -32,7 +32,7 @@ class LaneThreadTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'pane'}))
         self.enterContext(patch.object(lane_threads, 'orca', return_value={'terminal': self.pane}))
         self.bind = self.enterContext(patch.object(lane_threads.threads, 'request', return_value={'run': None}))
-        self.lease = self.enterContext(patch.object(lane_threads, 'json_run',
+        self.lease = self.enterContext(patch.object(commands, 'json_run',
                                                   return_value={'held': ['uuid'], 'unknown': []}))
         self.foreground = self.enterContext(patch.object(lane_threads.restart, '_foreground'))
         self.branch = self.enterContext(patch.object(lane_threads, 'run', return_value='task-1\n'))
@@ -110,6 +110,53 @@ class LaneThreadTests(unittest.TestCase):
     def settle(self):
         self.thread('open')
         return self.thread('result', body='Probe complete\r\nNo-PR: inspected the lane\r\n')
+
+    def test_open_retries_only_explicit_unknown_for_its_session(self):
+        unknown = {'held': [], 'unknown': ['uuid']}
+        for answer in ({'held': [], 'unknown': []}, {'held': [], 'unknown': ['other']},
+                       {'held': ['other'], 'unknown': ['uuid']},
+                       {'held': ['uuid'], 'unknown': ['uuid']}, [], {},
+                       CommandError('invalid command JSON'), CommandError('omp exited 1')):
+            error = CommandError if isinstance(answer, CommandError) else ValueError
+            self.lease.reset_mock()
+            self.lease.side_effect = [answer, self.lease.return_value]
+            with self.subTest(answer=answer), self.assertRaises(error):
+                self.thread('open')
+            self.assertEqual(self.lease.call_count, 1)
+        self.lease.reset_mock()
+        self.lease.side_effect = [unknown] * 3
+        with patch.object(commands.time, 'sleep'), self.assertRaisesRegex(
+                ValueError, 'omp daemon did not answer.*rerun the command'):
+            self.thread('open')
+        self.assertEqual(self.lease.call_count, 3)
+        self.pad.assert_not_called()
+
+        self.lease.reset_mock()
+        self.lease.side_effect = [unknown, self.lease.return_value]
+        with patch.object(commands.time, 'sleep'):
+            self.assertTrue(self.thread('open')['recorded'])
+        self.assertEqual(self.lease.call_count, 2)
+
+    def test_live_lease_attempts_share_the_callers_remaining_time(self):
+        now = 0
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        def unanswered(argv, cwd, *, timeout):
+            advance(min(10, timeout))
+            return {'held': [], 'unknown': ['uuid']}
+
+        self.lease.side_effect = unanswered
+        with patch.object(commands, 'time') as clock:
+            clock.monotonic.side_effect = lambda: now
+            clock.sleep.side_effect = advance
+            with self.assertRaisesRegex(ValueError, 'omp daemon did not answer'):
+                lane_threads._live(self.c, self.lane, self.slot, timeout=lambda: 21 - now)
+        self.assertEqual([call.kwargs['timeout'] for call in self.lease.call_args_list], [21, 10])
+        self.assertEqual(now, 21)
+        self.foreground.assert_not_called()
 
     def test_open_reuses_its_id_and_refuses_wrong_authority_before_writing(self):
         for record, key, wrong, reason in (
@@ -437,9 +484,7 @@ class LaneThreadTests(unittest.TestCase):
         note = {'id': 'resume', 'workspace_id': 'workspace', 'item_id': 'item',
                 'created_at': datetime.fromtimestamp(self.lane.accepted_at + 60, timezone.utc).isoformat(),
                 'body': 'TASK-1 resume: Next-Action: rerun the checks'}
-        lease = self.lease.return_value
-        self.lease.return_value = None
-        self.lease.side_effect = lambda argv, cwd, **kw: [note] if argv[0] == 'pad' else lease
+        self.enterContext(patch.object(lane_threads, 'json_run', return_value=[note]))
         self.thread('open')
         return git, tracked, note
 
@@ -885,8 +930,7 @@ class LaneThreadTests(unittest.TestCase):
         self.assertEqual(self.receipt()['question']['reply'], reply)
         self.pad.side_effect = None
         messages.pop()  # The cached reply has aged out of native history.
-        with patch.object(lane_threads, 'json_run', side_effect=lambda argv, *a, **k:
-                          [] if argv[0] == 'pad' else self.lease.return_value):
+        with patch.object(lane_threads, 'json_run', return_value=[]):
             self.assertEqual(self.thread('wait', timeout=1)['reply'], reply)
         self.native.side_effect = self.send
         other = self.thread('question', body='Next decision?', subject=None)
@@ -931,8 +975,7 @@ class LaneThreadTests(unittest.TestCase):
 
         messages.extend([fresh, dict(fresh, id='msg_other', from_handle='other', sequence=117342)])
         self.pad.side_effect = None
-        with (patch.object(lane_threads, 'json_run', side_effect=lambda argv, *a, **k:
-                           [] if argv[0] == 'pad' else self.lease.return_value),
+        with (patch.object(lane_threads, 'json_run', return_value=[]),
               patch('fleet.config.load', return_value=self.c),
               patch.object(sys, 'argv', ['fleet', 'thread', 'wait', 'TASK-1', '--timeout', '1']),
               redirect_stdout(StringIO()) as out):

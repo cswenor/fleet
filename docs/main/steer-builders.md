@@ -96,7 +96,9 @@ This is the sanctioned emergency interruption, not routine steering, PARK,
 retirement or restart. It resolves the unique active opened unsettled attempt;
 requires an unbound live terminal/incarnation, exact-pane OMP agent, exact
 foreground argv/cwd/routing and live session lease. Linux `/proc` proof is
-required; unsupported platforms refuse. No `terminal send --interrupt`.
+required; unsupported platforms refuse. An unanswered lease is retried briefly
+and the target proof is refreshed. If still unanswered, inspect the stop journal;
+do not retry blindly. No `terminal send --interrupt`.
 
 It journals intent before exactly one bare Escape byte, then waits for positive
 idle evidence (default 120 seconds, `--timeout` 1–600). OMP's foreground console

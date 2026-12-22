@@ -98,6 +98,7 @@ class RetirementTests(unittest.TestCase):
         self.patches = [patch.object(restart.health, 'collect', side_effect=lambda c: copy.deepcopy(self.inventory)),
                         patch.object(restart, 'orca', side_effect=self.orca),
                         patch.object(restart, 'json_run', side_effect=self.pad),
+                        patch.object(commands, 'json_run', side_effect=self.pad),
                         patch.object(restart, 'gh', side_effect=lambda *a: self.search_page(self.prs)),
                         patch.object(restart.github, 'gh', return_value={'full_name': self.c['repo']}),
                         patch.object(restart.snapshot, 'collect', side_effect=lambda c: {
@@ -185,7 +186,7 @@ class RetirementTests(unittest.TestCase):
         return {'ref': args[2], 'title': 'Test', 'fields': {'status': self.next_status}, 'parent_ref': 'PLAN-1',
                 'id': args[2], 'workspace_id': 'workspace'}
 
-    def pad(self, argv, cwd):
+    def pad(self, argv, cwd, **kwargs):
         if argv[1:3] == ['session', 'lease']:
             self.assertEqual(argv, ['omp', 'session', 'lease', '--json', '--', 'session'])
             return {'held': self.held_sessions, 'unknown': []}
@@ -1458,8 +1459,10 @@ class RetirementTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.residue = text
                 # Exercise one post-exit observation, then expire the bounded wait.
-                with patch.object(restart.time, 'monotonic', side_effect=[0, 1, 16]), \
+                with patch.object(commands, 'time') as lease_clock, \
+                        patch.object(restart.time, 'monotonic', side_effect=[0, 1, 16]), \
                         patch.object(restart.time, 'sleep'):
+                    lease_clock.monotonic.return_value = 0
                     with self.assertRaisesRegex(ValueError, 'timed out'):
                         self.run_restart()
                 self.assertEqual(len(self.sent), 1)
@@ -2225,11 +2228,31 @@ class RetirementTests(unittest.TestCase):
         self.launch.assert_not_called()
 
     def test_exited_old_session_log_cannot_authorize_retiring_a_new_process(self):
-        original = self.pad
-        def unheld(argv, cwd):
-            return {'held': [], 'unknown': []} if argv[0] == 'omp' else original(argv, cwd)
-        with patch.object(restart, 'json_run', side_effect=unheld):
+        with patch.object(commands, 'json_run', return_value={'held': [], 'unknown': []}) as lease:
             self.refused('no longer positively owned')
+        lease.assert_called_once()
+
+    def test_idle_lease_retry_recovers_or_refuses_without_input(self):
+        unknown = {'held': [], 'unknown': ['session']}
+        held = {'held': ['session'], 'unknown': []}
+        with patch.object(commands.time, 'sleep'):
+            with patch.object(commands, 'json_run', side_effect=[unknown, held]) as lease:
+                self.assertEqual(restart._idle(self.c, self.record, self.tree, 'target')['id'], 'session')
+                self.assertEqual(lease.call_count, 2)
+            with patch.object(commands, 'json_run', return_value=unknown) as lease:
+                self.refused('omp daemon did not answer.*rerun the command')
+                self.assertEqual(lease.call_count, 3)
+        self.assertEqual(self.sent, [])
+
+    def test_idle_composer_changed_while_retrying_lease_withholds_exit(self):
+        def draft_after_unknown(_):
+            self.screen = ['finished', ' π > ◑ GPT >', '╰─ unsent draft']
+
+        with (patch.object(commands, 'json_run', side_effect=[
+                {'held': [], 'unknown': ['session']}, {'held': ['session'], 'unknown': []}]),
+              patch.object(commands.time, 'sleep', side_effect=draft_after_unknown)):
+            self.refused('composer contains a draft')
+        self.assertEqual(self.sent, [])
 
     def test_unsent_single_and_multiline_drafts_never_receive_exit(self):
         for composer in (['╰─ draft'], ['╰─ first', '   second'],
