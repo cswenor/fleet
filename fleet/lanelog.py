@@ -387,7 +387,8 @@ def _apply(current, event):
                                            repo_id=current.request['repo_id'])
         if (released_completion and released_completion.get('kind') == 'merge'
                 and 'attestation' not in released_completion
-                and current.evidence['proof'].get('source') == 'orca_terminal_wait'
+                and current.evidence['proof'].get('source') in
+                ('orca_terminal_wait', 'orca_local_roster_and_process_exit')
                 and current.retirement_started_seq is not None):
             # Reconstruct the original thread scope even for already-released logs.
             released_merge_attempt = (current.launch_id, current.retirement_started_seq,

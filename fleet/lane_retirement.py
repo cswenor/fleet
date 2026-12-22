@@ -150,7 +150,8 @@ def _completion(c, lane, pr, *, attestation=None, match_ready_pr=False, cutoff_b
         proof['attestation'] = {**attestation, 'result_message_id': result['message_id']}
     elif pr is None:
         proof = lane_threads._investigation_completion(c, lane, attempt)
-        return {**proof, 'launch_id': lane.launch_id}
+        return {**proof, 'launch_id': lane.launch_id,
+                **({'cutoff_boundary': proof['settled_at']} if cutoff_boundary else {})}
     else:
         if _NO_PR.search(result['body']):
             raise ValueError('canonical No-PR result does not qualify for retirement with --pr')

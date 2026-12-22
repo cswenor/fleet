@@ -583,8 +583,8 @@ hooks. It uses only imported, create-only exec-OMP launches:
 | `RESERVED` | No committed dispatch intent: cancel. |
 | `DISPATCHING` | Sole exact worktree pane, approved foreground OMP and exact session journal: reconcile acceptance. |
 | `DISPATCHED`, `UNCONFIRMED` | Same evidence for the recorded pane/incarnation: reconcile startup. |
-| `RETIRING` | Normal-zero terminal exit, exact intent-bound process gone on the same boot, and the same disconnected pane: settle exit, not delivery. |
-| `SETTLED` | Observe the disconnected incarnation and a vacant worktree anew: release. [Outside-exit settlements](../main/outside-exit.md#reference-append-sequence) must instead resume through the owner-approved checklist and reference script. |
+| `RETIRING` | Exact intent-bound process gone on the same boot. For `/exit`, also require normal-zero exit and the same disconnected pane; for a lease-cutoff close, require the pane absent from the complete local roster. Settle exit, not delivery. |
+| `SETTLED` | Recheck worktree vacancy and the mode-specific pane witness before release. [Outside-exit settlements](../main/outside-exit.md#reference-append-sequence) must instead resume through the owner-approved checklist and reference script. |
 
 For lost creates, the exact OMP session header's UTC time must fall between
 committed dispatch intent and recovery append. It is the conservative historical

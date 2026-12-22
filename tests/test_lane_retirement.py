@@ -869,6 +869,7 @@ class LaneRetirementTests(unittest.TestCase):
 
     def test_lease_cutoff_closes_finished_merge(self):
         self.cutoff_fixture()
+        lane = self.fold()
         self.write_error({**self.error, 'timestamp': self.stamp(self.now - 5)}, day='2026-12-22')
         with patch.object(restart.health, 'omp_ui', return_value='idle'):
             self.assertEqual(self.retire()['phase'], 'FREE')
@@ -878,6 +879,21 @@ class LaneRetirementTests(unittest.TestCase):
             'digest': sha256(self.journal_log.read_bytes()).hexdigest(),
         })
         self.assertEqual(self.fold().released_completion['pr'], 42)
+        self.assertEqual(self.fold().released_merge_attempt, (
+            lane.launch_id, lane.seq, lane.session_id, lane.terminal, lane.incarnation,
+        ))
+
+    def test_lease_cutoff_closes_recorded_investigation(self):
+        self.cutoff_fixture()
+        self.record_investigation('No-PR: no defect found')
+        item = {'workspace_id': 'workspace', 'id': 'item', 'fields': {'status': 'done'}}
+        with (patch.object(lane_completion, '_require_clock'),
+              patch.object(lane_completion, 'json_run', return_value=item),
+              patch.object(restart.health, 'omp_ui', return_value='idle')):
+            self.assertEqual(self.retire(pr=None)['phase'], 'FREE')
+        self.assertEqual(self.actions, [('close',)])
+        self.assertEqual(self.fold().released_completion['kind'], 'investigation')
+        self.assertIsNone(self.fold().released_merge_attempt)
 
     def test_lease_cutoff_closes_recorded_park(self):
         self.cutoff_fixture()
@@ -947,6 +963,7 @@ class LaneRetirementTests(unittest.TestCase):
 
     def test_unknown_close_reconciles_only_after_complete_roster_and_process_exit(self):
         self.cutoff_fixture()
+        lane = self.fold()
         self.close_error = CommandError('lost close reply')
         self.pty_exited = False
         with patch.object(restart.health, 'omp_ui', return_value='idle'):
@@ -973,6 +990,9 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.fold().evidence['proof']['source'], lane_retirement._CLOSE_SOURCE)
         self.assertEqual(self.reconcile(7)['phase'], 'FREE')
         self.assertEqual(self.actions, [('close',)])
+        self.assertEqual(self.fold().released_merge_attempt, (
+            lane.launch_id, lane.seq, lane.session_id, lane.terminal, lane.incarnation,
+        ))
 
     def test_accepted_close_does_not_settle_while_process_lives(self):
         self.cutoff_fixture()
