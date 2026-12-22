@@ -10,7 +10,7 @@ import time
 from uuid import uuid4
 
 from . import github_api, lane_completion, lanelog, restart, state, steering, threads
-from .commands import CommandError, gh, json_run, orca, run
+from .commands import CommandError, _require_omp_lease, gh, json_run, orca, run
 from .github import external_read_target, external_repo, require_named_repo_id
 from .launcher import resolve_model
 from .mailbox import NativeProcessNotStarted, request, send_with_receipt
@@ -41,9 +41,8 @@ def _live(c, lane, slot, *, timeout=_io_timeout):
     record = {'argv': argv, 'session_id': lane.session_id, 'session_dir': launch['journal_dir'],
               'executable_identity': tuple(identity), 'pty_process': 'exec-omp'}
     restart._session_log(record, purpose='thread')
-    lease = json_run(['omp', 'session', 'lease', '--json', '--', lane.session_id], c['root'], timeout=timeout())
-    if lease.get('held') != [lane.session_id] or lease.get('unknown') != []:
-        raise ValueError('recorded OMP session is not positively live')
+    _require_omp_lease(c['root'], lane.session_id, 'recorded OMP session is not positively live',
+                       timeout=timeout(), retry_safe=True)
     restart._foreground(c, record, slot, lane.terminal)
 
 

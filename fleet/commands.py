@@ -179,6 +179,32 @@ def json_run(argv, cwd=None, timeout=60):
     except json.JSONDecodeError as e:
         raise CommandError('invalid command JSON') from e
 
+
+def _require_omp_lease(cwd, session, refusal, *, timeout=60, retry_safe=False):
+    """Retry only an explicit unknown for this session; return whether retried."""
+    deadline = time.monotonic() + min(35, timeout)
+    argv = ['omp', 'session', 'lease', '--json', '--', session]
+    for attempt in range(3):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        lease = json_run(argv, cwd, timeout=remaining)
+        if not isinstance(lease, dict):
+            raise ValueError(refusal)
+        held, unknown = lease.get('held'), lease.get('unknown')
+        if held == [session] and unknown == []:
+            if time.monotonic() <= deadline:
+                return attempt > 0
+            break
+        if held != [] or unknown != [session]:
+            raise ValueError(refusal)
+        if attempt == 2 or deadline - time.monotonic() <= 1:
+            break
+        time.sleep(1)
+    advice = 'rerun the command' if retry_safe else 'inspect the stop journal; do not retry blindly'
+    raise ValueError(f'{refusal}: omp daemon did not answer the lease check in time; {advice}')
+
+
 _ORCHESTRATION_CAPABILITIES = {}
 
 

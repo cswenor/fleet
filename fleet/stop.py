@@ -6,10 +6,10 @@ import time
 import uuid
 
 from . import health, restart, state, steering, threads
-from .commands import json_run, orca
+from .commands import _require_omp_lease, orca
 
 
-def _proof(c, launch, previous=None):
+def _pane(c, launch):
     handle, slot = launch['terminal'], launch['worktree']['path']
     threads._ownership(c, launch, slot, handle)
     terminal = orca(c, 'terminal', 'show', '--terminal', handle)['terminal']
@@ -29,6 +29,10 @@ def _proof(c, launch, previous=None):
         raise ValueError('stop terminal identity changed')
     if len(agents) != 1 or agents[0].get('agentType') != 'omp':
         raise ValueError('stop requires one exact-pane OMP agent')
+    return pane, agents[0]
+
+
+def _session(launch, slot):
     log = restart._session_log(launch, purpose='stop')
     events = [json.loads(line) for line in log.read_bytes().splitlines()]
     headers = [event for event in events if event.get('type') == 'session']
@@ -37,14 +41,25 @@ def _proof(c, launch, previous=None):
     session = headers[0]['id']
     if 'session_id' in launch and session != launch['session_id']:
         raise ValueError('stop session log header does not match the recorded session ID')
-    lease = json_run(['omp', 'session', 'lease', '--json', '--', session], c['root'])
-    if lease.get('held') != [session] or lease.get('unknown') != []:
-        raise ValueError('stop session lease unproven')
+    return log, session
+
+
+def _proof(c, launch, previous=None, *, deadline=None):
+    handle, slot = launch['terminal'], launch['worktree']['path']
+    pane, agent = _pane(c, launch)
+    log, session = _session(launch, slot)
+    timeout = 60 if deadline is None else deadline - time.monotonic()
+    if timeout <= 0:
+        raise ValueError('turn did not stop within bounded wait; no second Escape')
+    if _require_omp_lease(c['root'], session, 'stop session lease unproven', timeout=timeout):
+        fresh_pane, agent = _pane(c, launch)
+        if fresh_pane != pane or _session(launch, slot) != (log, session):
+            raise ValueError('stop target session/pane changed; input withheld')
     proof = {'session': session, 'path': str(log), 'pane': pane,
              'process': restart._foreground(c, launch, slot, handle)}
     if previous is not None and proof != previous:
         raise ValueError('stop target process/session/pane changed; input withheld')
-    return proof, agents[0]
+    return proof, agent
 
 
 def _screen(c, handle):
@@ -128,12 +143,12 @@ def stop(c, ref, reason, timeout=120):
             input_once('escape', '\x1b')
             deadline = time.monotonic() + timeout
             while True:
-                _, agent = _proof(c, launch, proof)
+                _, agent = _proof(c, launch, proof, deadline=deadline)
                 ui, _ = _screen(c, launch['terminal'])
-                if _idle(agent) and ui in ('idle', 'draft'):
-                    break
                 if time.monotonic() >= deadline:
                     raise ValueError('turn did not stop within bounded wait; no second Escape')
+                if _idle(agent) and ui in ('idle', 'draft'):
+                    break
                 time.sleep(min(1, max(0, deadline - time.monotonic())))
             journal('idle-proven')
             # Raw Ctrl-C clears the entire idle composer, not a child PTY.

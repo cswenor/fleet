@@ -384,6 +384,8 @@ lease, `retire` reads completion evidence before checking the recorded worktree,
 incarnation, final OMP turn, empty idle composer, live session lease and exact
 foreground process. No remote completion read intervenes between that proof
 and the single `/exit` submission. Keep the pane quiescent during retirement.
+Fleet briefly retries an unanswered omp lease, then rechecks the pane and session
+before input. If the lease remains unanswered, no `/exit` was sent; rerun `retire`.
 Main coordinates with task editors: do not change the Pad status while `retire` runs.
 If the launch recorded `auto_merge` or the current config selects it, Fleet also
 checks every open PR from the recorded task branch into the recorded repository

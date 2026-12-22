@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from fleet import cli, config, state, steering
+from fleet import cli, commands, config, state, steering
 from fleet import stop as emergency
 
 
@@ -62,7 +62,7 @@ class StopTests(unittest.TestCase):
         p = patch.object(emergency.restart, '_foreground', side_effect=lambda *a: dict(self.process))
         p.start()
         self.addCleanup(p.stop)
-        p = patch.object(emergency, 'json_run', side_effect=lambda *a: dict(self.lease))
+        p = patch.object(commands, 'json_run', side_effect=lambda *a, **kw: dict(self.lease))
         p.start()
         self.addCleanup(p.stop)
 
@@ -130,17 +130,47 @@ class StopTests(unittest.TestCase):
         state.write(self.c, 'launches', {self.slot: self.launch})
         self.log.rename(self.log.with_name('probe_session.jsonl'))
 
-        def lease(argv, cwd):
+        def lease(argv, cwd, *, timeout):
             self.assertEqual(argv, ['omp', 'session', 'lease', '--json', '--', 'session'])
             return dict(self.lease)
 
-        with patch.object(emergency, 'json_run', side_effect=lease):
+        with patch.object(commands, 'json_run', side_effect=lease) as calls:
             self.lease['held'] = []
             with self.assertRaisesRegex(ValueError, 'stop session lease unproven'):
                 emergency._proof(self.c, self.launch)
+            calls.assert_called_once()
             self.assertEqual(self.inputs, [])
             self.lease['held'] = ['session']
             self.assertEqual(self.run_stop()['stop_phase'], 'submitted')
+
+    def test_stop_lease_retry_recovers_or_refuses_without_escape(self):
+        unknown = {'held': [], 'unknown': ['session']}
+        with (patch.object(commands.time, 'sleep'),
+              patch.object(commands, 'json_run', side_effect=[unknown, self.lease]) as calls):
+            proof, _ = emergency._proof(self.c, self.launch)
+            self.assertEqual(proof['session'], 'session')
+            self.assertEqual(calls.call_count, 2)
+        with (patch.object(commands.time, 'sleep'),
+              patch.object(commands, 'json_run', return_value=unknown) as calls,
+              self.assertRaisesRegex(ValueError, 'omp daemon did not answer.*inspect the stop journal')):
+            self.run_stop()
+        self.assertEqual(calls.call_count, 3)
+        self.assertEqual(self.inputs, [])
+
+    def test_stop_pane_or_process_changed_while_retrying_lease_withholds_escape(self):
+        unknown = {'held': [], 'unknown': ['session']}
+        for target, key, new in ((self.agent, 'paneKey', 'unrelated'), (self.process, 'pid', 99)):
+            with self.subTest(key=key):
+                original = target[key]
+                before, _ = emergency._proof(self.c, self.launch)
+                try:
+                    with (patch.object(commands, 'json_run', side_effect=[unknown, self.lease]),
+                          patch.object(commands.time, 'sleep', side_effect=lambda _: target.update({key: new})),
+                          self.assertRaisesRegex(ValueError, 'exact-pane OMP agent|target process/session/pane changed')):
+                        emergency._proof(self.c, self.launch, before)
+                finally:
+                    target[key] = original
+        self.assertEqual(self.inputs, [])
 
     def test_stop_clears_multiline_draft_and_persists_unacked_instruction(self):
         receipt = self.run_stop()
@@ -324,7 +354,7 @@ class StopTests(unittest.TestCase):
     def test_idle_agent_with_running_program_does_not_receive_clear_or_stop(self):
         self.agent['programStatus'] = {'state': 'running'}
         with patch.object(emergency, 'time', wraps=emergency.time) as clock:
-            clock.monotonic.side_effect = [0, 2]
+            clock.monotonic.side_effect = [0, 0, 0.5, 1, 1]
             with self.assertRaisesRegex(ValueError, 'turn did not stop'):
                 self.run_stop(timeout=1)
         self.assertEqual(self.inputs, [('\x1b', False)])

@@ -9,7 +9,7 @@ import shlex
 import sys
 import time
 from . import dispatcher, github, health, launcher, legacy_pad, quota, snapshot, state, steering, threads
-from .commands import CommandError, gh, json_run, orca
+from .commands import CommandError, _require_omp_lease, gh, json_run, orca
 from .process_identity import omp_executable
 from .service_env import _executable_identity, require_session_id_support
 
@@ -557,7 +557,7 @@ def _terminal_predates_runtime(c, record, tree, handle):
         return False
 
 
-def _idle(c, record, tree, handle, previous=None, *, stopped=None, error_ended=False):
+def _idle_pane(c, record, tree, handle, *, error_ended):
     terminal = orca(c, 'terminal', 'show', '--terminal', handle)['terminal']
     if (not terminal.get('connected') or terminal.get('orphaned') or not terminal.get('writable') or
             terminal.get('worktreeId') != tree['id'] or terminal.get('agentIdentity') != 'omp' or
@@ -594,10 +594,16 @@ def _idle(c, record, tree, handle, previous=None, *, stopped=None, error_ended=F
             raise ValueError('error-ended retirement requires exact-pane programStatus error')
     elif status is not None and (not isinstance(status, dict) or status.get('state') not in states):
         raise ValueError('exact-pane agent is running, interrupted, or unknown')
+
+
+def _idle(c, record, tree, handle, previous=None, *, stopped=None, error_ended=False):
+    _idle_pane(c, record, tree, handle, error_ended=error_ended)
     proof = _session(record, tree['path'], previous, stopped=stopped, error_ended=error_ended)
-    lease = json_run(['omp', 'session', 'lease', '--json', '--', proof['id']], c['root'])
-    if lease.get('held') != [proof['id']] or lease.get('unknown') != []:
-        raise ValueError('recorded session is no longer positively owned by a live omp process')
+    if _require_omp_lease(c['root'], proof['id'],
+                          'recorded session is no longer positively owned by a live omp process',
+                          retry_safe=True):
+        _idle_pane(c, record, tree, handle, error_ended=error_ended)
+        proof = _session(record, tree['path'], proof, stopped=stopped, error_ended=error_ended)
     proof['process'] = _foreground(c, record, tree['path'], handle)
     if stopped is not None and stopped.get('process') != proof['process']:
         raise ValueError('stop journal belongs to a different process')

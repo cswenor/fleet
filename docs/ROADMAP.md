@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-682:** Task threads, guarded retirement and emergency stop retry an exact
+unanswered omp session lease within a bounded window. Unknown never authorizes
+input; retirement and stop refresh mutable target proof after retries.
+Installation remains Main-owned.
+
 **TASK-679:** Disposable builder prompts distinguish the [external PR watch prerequisite](design/lane-event-log.md#disposable-supervisor-projection)
 from the configured repository's snapshot rule. Watch behavior and publication
 gates are unchanged.
