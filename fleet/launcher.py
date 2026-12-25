@@ -1355,6 +1355,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False,
             f'For ready, the handoff must begin "{ref} handoff: Next-Action:" at least 60 seconds after the merge or investigation handoff boundary. '
             f'For PARK, start the resume note with "{ref} resume: Next-Action:" and run parked without first settling a result. '
             'PARKED uses its own receipt, not ready or needs-next. These log-mode instructions supersede incompatible project footer steps.\n'
+            'A line starting with "not sent" means Main has not seen the new question. Do not pipe fleet thread commands into other commands; that hides the exit code.\n'
             if logged else '')
         no_pr_retirement = '' if logged else ' Main-recorded exact-launch no-PR retirement evidence also qualifies.'
         prompt = f'''Pad-Ref: {ref}

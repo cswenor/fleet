@@ -666,7 +666,11 @@ the exact Pad item again before committing new investigation send intent.
 GitHub and Pad observations are not a transaction.
 These commands prove enqueue, not wake, launch approval or retirement.
 `thread question` and typed `thread report` send one native question on a unique
-subthread. An unresolved decision blocks another question, `result` and PARK.
+subthread. An unresolved decision blocks `result` and PARK. Before a new
+question or report can replace it, one non-consuming history read under the
+slot lease must allow the earlier answer to be matched and recorded. If no
+answer is available or reading or recording fails, the new question is not
+sent. An ambiguous send never enters this recovery path.
 Run `thread wait` from the builder terminal. Its timeout budgets native reads,
 slot lease acquisition, live checks and Pad recording. It reads native history
 without consuming it or holding the lease, then rechecks the exact attempt and

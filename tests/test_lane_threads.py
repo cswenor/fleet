@@ -895,8 +895,6 @@ class LaneThreadTests(unittest.TestCase):
         self.thread('open')
         q = self.thread('question', body='Change scope?', subject=None)
         with self.assertRaisesRegex(ValueError, 'pending decision'):
-            self.thread('question', body='Different decision?', subject=None)
-        with self.assertRaisesRegex(ValueError, 'pending decision'):
             self.thread('result', body='done')
         with self.assertRaisesRegex(ValueError, 'pending decision'):
             self.park()
@@ -937,6 +935,80 @@ class LaneThreadTests(unittest.TestCase):
         self.assertNotEqual(other['thread_id'], q['thread_id'])
         self.assertEqual(len(self.delivered), 2)
 
+    def test_pending_report_is_not_sent_again_until_its_reply_is_recorded(self):
+        self.thread('open')
+        head = 'd' * 40
+        self.branch.return_value = head + '\n'
+        earlier = self.thread('report', kind='review_request', pr=42, head=head, text='Review please')
+        reply = {'id': 'msg_right', 'thread_id': earlier['thread_id'], 'body': 'Proceed',
+                 'from_handle': 'main', 'to_handle': 'pane', 'type': 'status',
+                 'run_id': self.c['coordinator']['run'], 'subject': 'Re: ' + earlier['subject'],
+                 'created_at': '2026-12-17T16:29:48Z', 'sequence': 2}
+        messages = [dict(reply, id='msg_other', thread_id='prior', sequence=4),
+                    dict(reply, id='msg_other_sender', from_handle='other', sequence=3)]
+        reads = []
+
+        def native(c, command, *args, **kwargs):
+            if command == 'inbox':
+                reads.append(args)
+                return {'messages': messages, 'count': len(messages)}
+            self.assertTrue(self.receipt()['question']['reply_recorded'])
+            self.assertIn('Reply: msg_right\n', self.pad.call_args.args[-1])
+            return self.send(c, command, *args, **kwargs)
+
+        self.native.side_effect = native
+        argv = ['fleet', 'thread', 'question', 'TASK-1', '--body', 'Change scope?']
+        with (patch('fleet.config.load', return_value=self.c), patch.object(sys, 'argv', argv),
+              redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err):
+            self.assertEqual(cli.main(), 2)
+        self.assertEqual(out.getvalue(), '')
+        self.assertEqual(err.getvalue(), (
+            f'not sent: earlier question {earlier["message_id"]} ({earlier["subject"]!r}) '
+            f'on {earlier["thread_id"]} is not recorded; run thread wait TASK-1 to record '
+            'its answer, then send this question again\n'))
+        self.assertEqual(len(self.delivered), 1)
+        self.assertEqual(reads, [('--terminal', 'pane', '--limit', '1000')])
+        messages.extend([reply, dict(reply, id='msg_older', sequence=1)])
+        followup = self.thread('question', body='Change scope?', subject=None)
+        self.assertEqual(len(self.delivered), 2)
+        self.assertEqual(len(reads), 2)
+        self.assertNotEqual(followup['thread_id'], earlier['thread_id'])
+        self.assertTrue(followup['sent'])
+        self.assertEqual(followup['previous_answer'], {
+            'question': earlier['message_id'], 'question_subject': earlier['subject'], 'reply': reply})
+
+    def test_question_refuses_unreadable_or_incomplete_history_and_failed_recording(self):
+        self.thread('open')
+        earlier = self.thread('question', body='Change scope?', subject='Scope')
+        reply = {'id': 'msg_right', 'thread_id': earlier['thread_id'], 'body': 'Proceed',
+                 'from_handle': 'main', 'to_handle': 'pane', 'type': 'status',
+                 'run_id': self.c['coordinator']['run'], 'subject': 'Re: Scope'}
+
+        def report():
+            head = 'd' * 40
+            self.branch.return_value = head + '\n'
+            return self.thread('report', kind='review_request', pr=42, head=head, text='Review please')
+
+        for history in (mailbox.MailboxError('orca_unavailable'),
+                        {'messages': [reply], 'count': 2},
+                        {'messages': [reply], 'count': 1, 'truncated': True},
+                        {'messages': [reply] * 1000, 'count': 1000}):
+            with self.subTest(history_type=type(history).__name__):
+                self.native.reset_mock()
+                self.native.side_effect = [history]
+                with self.assertRaisesRegex(ValueError, '^not sent: .*could not read complete terminal history'):
+                    report()
+                self.native.assert_called_once()
+                self.assertNotIn('reply', self.receipt()['question'])
+
+        self.native.side_effect = [{'messages': [reply], 'count': 1}]
+        self.pad.side_effect = OSError('Pad write unavailable')
+        with self.assertRaisesRegex(ValueError, '^not sent: .*could not record the earlier answer'):
+            report()
+        self.assertEqual(len(self.delivered), 1)
+        self.assertEqual(self.receipt()['question']['reply'], reply)
+        self.assertFalse(self.receipt()['question'].get('reply_recorded', False))
+
     def test_wait_records_native_reply_to_prefixed_subject_and_allows_settlement(self):
         self.thread('open')
         subject = 'Re: Churn: Matter-page Start feedback (5b)'
@@ -952,8 +1024,20 @@ class LaneThreadTests(unittest.TestCase):
               patch.object(sys, 'argv', ['fleet', 'thread', 'wait', 'TASK-1', '--timeout', '1']),
               redirect_stdout(StringIO()) as out):
             self.assertEqual(cli.main(), 0)
-        self.assertEqual(json.loads(out.getvalue())['reply'], reply)
+        fresh = json.loads(out.getvalue())
+        self.assertEqual(fresh['question'], q['message_id'])
+        self.assertEqual(fresh['question_subject'], subject)
+        self.assertEqual(fresh['reply'], reply)
+        self.assertEqual(fresh['messages'], [reply, wrong])
+        self.assertIs(fresh['reply_already_recorded'], False)
         self.assertIn('Reply: msg_right\n', self.pad.call_args.args[-1])
+        self.native.reset_mock()
+        replay = self.thread('wait', timeout=1)
+        self.assertEqual(replay['question'], q['message_id'])
+        self.assertEqual(replay['question_subject'], subject)
+        self.assertEqual(replay['reply'], reply)
+        self.assertIs(replay['reply_already_recorded'], True)
+        self.native.assert_not_called()
         self.native.side_effect = self.send
         self.assertTrue(self.thread('result', body='done')['settled'])
 
@@ -1185,7 +1269,8 @@ class LaneThreadTests(unittest.TestCase):
             self.native.assert_not_called()
             self.pad.assert_called_once()  # Only thread open, no rejected report.
             report = self.invoke_cli(*flags)
-            self.invoke_cli(*flags, error='pending decision')
+            self.native.side_effect = [{'messages': [], 'count': 0}]
+            self.invoke_cli(*flags, error=f'not sent: earlier question {report["message_id"]}')
 
         message, = self.delivered
         payload = json.loads(message['--payload'])
