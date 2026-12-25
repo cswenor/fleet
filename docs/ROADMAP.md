@@ -134,6 +134,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-685:** Run-bound Main can [reconcile cut-off log-mode sends](main/task-threads.md#reconcile-a-cut-off-send)
+without resending. Result settlement can finish from a recovered native ID;
+a proven unsent receipt can be cleared for a builder retry. Rollout is Main-owned.
+
 **TASK-684:** [Log-mode task threads](main/task-threads.md#builder-task-threads)
 record an available earlier answer before sending a new question, or say
 explicitly that the new question was not sent. Waits identify the question and

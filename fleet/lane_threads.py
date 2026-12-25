@@ -1,10 +1,13 @@
 """Disposable task thread receipts; only the lane fold grants ownership."""
 from contextlib import contextmanager
+from datetime import datetime
 from hashlib import sha256
 import json
+from math import floor, isfinite
 import os
 from pathlib import Path
 import re
+import sys
 from tempfile import TemporaryDirectory
 import time
 from uuid import uuid4
@@ -18,8 +21,10 @@ from .parking import _has_cross_repo_marker
 
 
 _COMMANDS = ('open', 'question', 'report', 'wait', 'send', 'check',
-             'result', 'ready', 'needs-next', 'parked')
+             'result', 'ready', 'needs-next', 'parked', 'reconcile-send')
 _INBOX_LIMIT = 1000
+_SEND_MARGIN = 180
+_RECOVERY_KEYS = {'result': 'result', 'question': 'question', 'next': 'next_report', 'park': 'park'}
 
 
 class QuestionNotSent(ValueError):
@@ -77,7 +82,7 @@ def _submit(c, receipts, save, key, report, *args, before_intent=None, recover=F
         def intent():
             if before_intent is not None:
                 before_intent()
-            report['status'] = 'sending'
+            report.update(status='sending', sending_at=time.time())
             receipts[key] = report
             save()
 
@@ -121,7 +126,12 @@ def _deliver(c, lane, slot, attempt, save, key, report, *, kind, subject, label)
 
     _submit(c, attempt, save, key, report, '--from', lane.terminal,
             '--to', 'run:' + lane.request['run'], '--type', kind, '--thread-id',
-            thread_id, '--subject', subject, before_intent=check_completion, recover=key in ('next_report', 'park'))
+            thread_id, '--subject', subject, before_intent=check_completion, recover=True)
+    _record_delivery(c, lane, slot, attempt, save, report, label)
+
+
+def _record_delivery(c, lane, slot, attempt, save, report, label):
+    thread_id = attempt['thread_id']
     if not report.get('recorded'):
         threads.pad(c, lane.ref, f'Pad-Ref: {lane.ref}\nFleet task thread: {thread_id}\n'
                     f'Attempt: {lane.launch_id}\nBranch: {lane.request["branch"]}\nSlot: {slot}\n'
@@ -181,7 +191,11 @@ def _question(c, lane, slot, attempt, save, args):
         if question['status'] == 'sending':
             raise QuestionNotSent(f'not sent: ambiguous earlier question send on {question["thread_id"]}; '
                                   'reconcile native inbox; never resend')
-        _live(c, lane, slot)
+        try:
+            _live(c, lane, slot)
+        except (CommandError, OSError, ValueError, KeyError, TypeError) as exc:
+            raise QuestionNotSent(f'{_pending_refusal(lane, question)} '
+                                  '(could not verify builder liveness)') from exc
         previous_answer = _finish_pending_question(c, lane, attempt, save, question)
     _live(c, lane, slot)
     if args.thread_command == 'report':
@@ -248,6 +262,10 @@ def _result(c, lane, slot, attempt, save, body, *, repo=None, pr=None, branch=No
             raise ValueError('result already journaled with different external merge evidence')
     _deliver(c, lane, slot, attempt, save, 'result', report, kind='status',
              subject=f'{lane.ref}: result', label='Result report')
+    return _settle_result(report, save)
+
+
+def _settle_result(report, save):
     if 'settled_at' not in report:
         report['settled_at'] = time.time()
         save()
@@ -623,10 +641,13 @@ def _require_same_ref_ready(c, lane):
                                    comment_id=completion['handoff'])
 
 
+def _attempt_name(lane):
+    return f'{lane.slot}-thread-{sha256(lane.launch_id.encode()).hexdigest()}'
+
+
 def _read_attempt(c, lane, *, parked_replay=False):
     # The slot lease covers the read and every atomic replacement.
-    digest = sha256(lane.launch_id.encode()).hexdigest()
-    name = f'{lane.slot}-thread-{digest}'
+    name = _attempt_name(lane)
     scope = {field: getattr(lane, field) for field in (
         'slot', 'seq', 'launch_id', 'session_id', 'terminal', 'incarnation')}
     if parked_replay:
@@ -668,9 +689,128 @@ def _attempt(c, args, slot, caller=None, *, timeout=_io_timeout):
         def save():
             state.write(c, name, attempt)
 
-        if command != 'parked' and 'park' in attempt:
+        if command not in ('parked', 'reconcile-send') and 'park' in attempt:
             raise ValueError('PARK report in progress; finish the same park receipt or reconcile it')
         yield log, lane, attempt, save
+
+
+def _sender_stopped(send_args):
+    # The lease excludes other Fleet writers, not an Orca child orphaned by
+    # SIGKILL. Match the fixed argv prefix through the exact native thread.
+    if sys.platform != 'linux' or not Path('/proc/self/cmdline').is_file():
+        raise ValueError('reconciliation requires local Linux process visibility')
+    marker = b'\0' + b'\0'.join(map(os.fsencode, ('orchestration', 'send', *send_args))) + b'\0'
+    for proc in Path('/proc').iterdir():
+        if not proc.name.isdecimal():
+            continue
+        try:
+            if proc.stat().st_uid == os.getuid() and marker in (proc / 'cmdline').read_bytes():
+                raise ValueError('native sender is still live; reconcile only after it exits')
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # The process exited during the scan.
+
+
+def _send_matches(c, to, sender, thread_id, kind, subject, report, since):
+    history = _inbox(c, to, _io_timeout)
+    messages = history['messages']
+    if history.get('truncated') or len(messages) >= _INBOX_LIMIT:
+        raise ValueError('native Run history is incomplete')
+    oldest = None
+    ids, matches = set(), []
+    for row in messages:
+        message_id = row.get('id')
+        if (not isinstance(message_id, str) or not re.fullmatch(r'msg_[A-Za-z0-9_-]+', message_id)
+                or message_id in ids or row.get('to_handle') != to or row.get('run_id') != to.removeprefix('run:')
+                or not isinstance(row.get('from_handle'), str) or 'thread_id' not in row
+                or not isinstance(row['thread_id'], (str, type(None)))):
+            raise ValueError('native Run history has unreadable message identity')
+        ids.add(message_id)
+        try:
+            date = datetime.fromisoformat(row['created_at'])
+            if date.utcoffset() is None:
+                raise ValueError('missing timezone')
+            stamp = date.timestamp()
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            raise ValueError('native Run history has an unreadable timestamp') from exc
+        oldest = stamp if oldest is None else min(oldest, stamp)
+        if stamp < since or row['from_handle'] != sender or row['thread_id'] != thread_id:
+            continue
+        if (not isinstance(row.get('type'), str) or not isinstance(row.get('subject'), str)
+                or not isinstance(row.get('body'), str) or 'payload' not in row):
+            raise ValueError('native Run history has an unreadable message in the task thread')
+        if (row['type'], row['subject']) == (kind, subject):
+            if (row['body'], row['payload']) != (report['body'], report.get('payload')):
+                raise ValueError('native message conflicts with the journaled send content')
+            matches.append(message_id)
+    # A short list alone is not a retention watermark. Require the history to
+    # reach before the possible send window, including native second rounding.
+    if oldest is None or oldest >= since:
+        raise ValueError('native Run history is incomplete before the send window')
+    if len(matches) > 1:
+        raise ValueError('several native messages match the journaled send')
+    return (matches[0] if matches else None), len(messages), oldest
+
+
+def _send_route(ref, thread_id, key, report):
+    if key == 'question':
+        return 'question', report['subject'], report['thread_id']
+    if key == 'next_report':
+        next_ref = report['next_ref']
+        subject = f'{ref}: FRESH-READY {next_ref}' if next_ref is not None else f'{ref}: NEEDS-NEXT-REF'
+        return 'question', subject, thread_id
+    return 'status', f'{ref}: {"PARKED" if key == "park" else "result"}', thread_id
+
+
+def _reconcile_send(c, args):
+    caller = steering._main(c, operation='send reconciliation')
+    slot = str(Path(args.slot).resolve())
+    if slot not in c['builder']['slots']:
+        raise ValueError('send reconciliation requires the exact configured slot')
+    key = _RECOVERY_KEYS[args.kind]
+    with _attempt(c, args, slot) as (_, lane, attempt, save):
+        if lane.launch_id != args.launch:
+            raise ValueError('send reconciliation requires the exact current launch ID')
+        report = attempt.get(key, {})
+        audit = attempt.get('send_reconciliations', [])
+        message_id = report.get('message_id')
+        if report.get('status') == 'sent' and any(
+                entry['kind'] == args.kind and entry.get('message_id') == message_id for entry in audit):
+            # A prior reconciliation may have obtained the ID before a failed
+            # Pad write. Finish the same result without consulting history again.
+            pass
+        elif (report.get('status') == 'sending' and not message_id
+              and isinstance(report.get('body'), str)):
+            lane_completion._require_clock(c)
+            path = state.directory(c) / (_attempt_name(lane) + '.json')
+            since = report.get('sending_at', lane.accepted_at)
+            observed_at = time.time()
+            if (type(since) not in (int, float) or not isfinite(since) or since < lane.accepted_at
+                    or observed_at - max(since, path.stat().st_mtime) < _SEND_MARGIN):
+                raise ValueError(f'wait at least {_SEND_MARGIN} seconds after the unfinished receipt write')
+            kind, subject, thread_id = _send_route(lane.ref, attempt['thread_id'], key, report)
+            to = 'run:' + lane.request['run']
+            _sender_stopped(('--from', lane.terminal, '--to', to, '--type', kind, '--thread-id', thread_id))
+            message_id, count, oldest = _send_matches(c, to, lane.terminal, thread_id, kind, subject,
+                                                       report, floor(since))
+            if message_id is None and report.get('request_id'):
+                raise ValueError('known native request ID still unresolved; inspect request-show, never resend')
+            audit.append({'kind': args.kind, 'main': caller, 'at': observed_at, 'sender': lane.terminal,
+                          'to': to, 'thread_id': thread_id, 'since': floor(since), 'history_count': count,
+                          'history_oldest': oldest, 'message_id': message_id})
+            attempt['send_reconciliations'] = audit
+            if message_id is None:
+                del attempt[key]
+            else:
+                report.update(status='sent', message_id=message_id)
+            save()
+        else:
+            raise ValueError('no unfinished send of that kind on this exact launch')
+        if message_id is not None and key == 'result':
+            _record_delivery(c, lane, slot, attempt, save, report, 'Result report')
+            _settle_result(report, save)
+        return {'ref': lane.ref, 'attempt': lane.launch_id, 'kind': args.kind, 'message_id': message_id,
+                'event': 'recovered' if message_id is not None else 'cleared-unsent',
+                'settled': 'settled_at' in attempt.get('result', {})}
 
 
 def _wait(c, args, caller):
@@ -746,12 +886,16 @@ def _question_identity(question):
     return {'question': question['message_id'], 'question_subject': question['subject']}
 
 
+def _pending_refusal(lane, question):
+    return (f'not sent: earlier question {question["message_id"]} ({question["subject"]!r}) '
+            f'on {question["thread_id"]} is not recorded; run thread wait {lane.ref} to record '
+            'its answer, then send this question again')
+
+
 def _finish_pending_question(c, lane, attempt, save, question):
     # The caller holds the slot lease, from this one inbox read through the
     # new send. Another wait cannot record or replace the question in between.
-    refusal = (f'not sent: earlier question {question["message_id"]} ({question["subject"]!r}) '
-               f'on {question["thread_id"]} is not recorded; run thread wait {lane.ref} to record '
-               'its answer, then send this question again')
+    refusal = _pending_refusal(lane, question)
     try:
         history = _inbox(c, lane.terminal, _io_timeout)
         if history.get('truncated') or len(history['messages']) >= _INBOX_LIMIT:
@@ -877,6 +1021,8 @@ def execute(c, args):
     threads._name(args.ref)
     if command == 'send':
         return _send(c, args)
+    if command == 'reconcile-send':
+        return _reconcile_send(c, args)
     caller = os.environ.get('ORCA_TERMINAL_HANDLE')
     if not caller or caller == c['coordinator']['terminal']:
         raise ValueError('log-mode threads require the builder terminal identity')

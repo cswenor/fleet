@@ -210,6 +210,171 @@ class LaneThreadTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'different body'):
             self.thread('result', body='do not replace')
 
+    def cut_off_send(self, operation):
+        def lose_reply(*_, before_submit):
+            before_submit()
+            return {}
+
+        self.native.side_effect = lose_reply
+        with self.assertRaisesRegex(ValueError, 'never resend'):
+            operation()
+        self.native.reset_mock()
+        self.native.side_effect = None
+
+    def native_history_row(self, *, id='msg_original', created=None, **fields):
+        stamp = self.lane.accepted_at + 71 if created is None else created
+        return {'id': id, 'from_handle': 'pane', 'to_handle': 'run:run_test', 'run_id': 'run_test',
+                'thread_id': self.receipt()['thread_id'], 'type': 'status', 'subject': 'TASK-1: result',
+                'body': 'completed', 'payload': None,
+                'created_at': datetime.fromtimestamp(stamp, timezone.utc).isoformat(), **fields}
+
+    def run_history(self, *rows, anchor=True, **fields):
+        self.native.side_effect = None
+        if anchor:
+            rows = (*rows, self.native_history_row(id='msg_anchor', created=self.lane.accepted_at - 10,
+                                                    from_handle='main', thread_id=None))
+        self.native.return_value = {'count': len(rows), 'messages': list(rows), **fields}
+
+    def reconcile_send(self, kind='result', launch='launch', *, advance=300, error=None):
+        with (patch.dict(os.environ, ORCA_TERMINAL_HANDLE='main'),
+              patch.object(lane_threads.steering, 'request', return_value={
+                  'run': {'id': 'run_test', 'coordinator_handle': 'main'}}),
+              patch.object(lane_threads.time, 'time', return_value=self.lane.accepted_at + advance)):
+            return self.invoke_cli('thread', 'reconcile-send', 'TASK-1', '--slot', self.slot,
+                                   '--launch', launch, '--kind', kind, error=error)
+
+    def test_reconcile_one_result_finishes_after_pad_failure_without_another_native_call(self):
+        self.thread('open')
+        self.cut_off_send(lambda: self.thread('result', body='completed'))
+        self.run_history(self.native_history_row())
+        with patch.object(lane_threads, '_sender_stopped'), patch.dict(self.pane, connected=False):
+            self.pad.side_effect = OSError('Pad unavailable')
+            self.reconcile_send(error='Pad unavailable')
+            self.assertEqual(self.receipt()['result']['message_id'], 'msg_original')
+            self.assertNotIn('settled_at', self.receipt()['result'])
+            self.pad.side_effect = None
+            self.assertTrue(self.reconcile_send()['settled'])
+        self.native.assert_called_once_with(self.c, 'inbox', '--terminal', 'run:run_test', '--limit', '1000',
+                                            timeout=60)
+        self.assertIn('Result report: msg_original', self.pad.call_args.args[-1])
+        self.assertEqual([entry['message_id'] for entry in self.receipt()['send_reconciliations']], ['msg_original'])
+
+    def test_reconcile_proven_unsent_legacy_result_clears_only_the_unfinished_entry(self):
+        self.thread('open')
+        path = lane_threads._attempt_name(self.lane)
+        prior = self.receipt()
+        state.write(self.c, path, {**prior, 'result': {'status': 'sending', 'body': 'completed'}})
+        with self.assertRaisesRegex(ValueError, 'ambiguous native send'):
+            self.thread('result', body='completed')
+        self.run_history(self.native_history_row(id='msg_other', from_handle='other'),
+                         self.native_history_row(id='msg_unrelated', thread_id='prior'))
+        with patch.object(lane_threads, '_sender_stopped'):
+            report = self.reconcile_send()
+        self.assertEqual(report['event'], 'cleared-unsent')
+        remaining = self.receipt()
+        audit, = remaining.pop('send_reconciliations')
+        self.assertEqual(remaining, prior)
+        self.assertEqual((audit['history_count'], audit['message_id']), (3, None))
+        self.native.side_effect = self.send
+        self.assertTrue(self.thread('result', body='completed')['settled'])
+        self.assertEqual(len(self.delivered), 1)
+
+    def test_reconcile_refuses_incomplete_conflicting_duplicate_or_unreadable_history(self):
+        self.thread('open')
+        self.cut_off_send(lambda: self.thread('result', body='completed'))
+        before = self.receipt()
+        match = self.native_history_row()
+        for rows, fields, reason in (
+            ((match, dict(match, id='msg_duplicate')), {}, 'several native messages'),
+            ((match,), {'truncated': True}, 'incomplete'),
+            ((match,), {'anchor': False}, 'incomplete before the send window'),
+            ((), {'anchor': False}, 'incomplete before the send window'),
+            ((match,), {'count': 9}, 'invalid terminal inbox'),
+            ((dict(match, created_at='unreadable'),), {}, 'unreadable timestamp'),
+            ((dict(match, body='different'),), {}, 'conflicts with the journaled send'),
+            ((dict(match, from_handle=None),), {}, 'unreadable message identity'),
+        ):
+            with self.subTest(reason=reason), patch.object(lane_threads, '_sender_stopped'):
+                self.run_history(*rows, **fields)
+                self.reconcile_send(error=reason)
+                self.assertEqual(self.receipt(), before)
+
+    def test_reconcile_requires_exact_launch_main_binding_and_age(self):
+        self.thread('open')
+        self.cut_off_send(lambda: self.thread('result', body='completed'))
+        before = self.receipt()
+        self.invoke_cli('thread', 'reconcile-send', 'TASK-1', '--slot', self.slot, '--launch', 'launch',
+                        error='requires the configured Main terminal identity')
+        with (patch.dict(os.environ, ORCA_TERMINAL_HANDLE='main'),
+              patch.object(lane_threads.steering, 'request', return_value={'run': None})):
+            self.invoke_cli('thread', 'reconcile-send', 'TASK-1', '--slot', self.slot, '--launch', 'launch',
+                            error='caller_not_bound_to_configured_run')
+        self.reconcile_send(launch='other', error='exact current launch ID')
+        self.reconcile_send(advance=249, error='wait at least 180 seconds')
+        self.native.assert_not_called()
+        self.assertEqual(self.receipt(), before)
+
+    @unittest.skipUnless(sys.platform == 'linux', 'native sender proof uses Linux /proc')
+    def test_reconcile_refuses_live_orphan_sender(self):
+        self.thread('open')
+        self.cut_off_send(lambda: self.thread('result', body='completed'))
+        before = self.receipt()
+        argv = ['orchestration', 'send', '--from', 'pane', '--to', 'run:run_test', '--type', 'status',
+                '--thread-id', before['thread_id']]
+        with subprocess.Popen([sys.executable, '-c', 'import sys; print("ready", flush=True); sys.stdin.read()', *argv],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
+            self.assertEqual(process.stdout.readline().strip(), 'ready')
+            try:
+                self.reconcile_send(error='native sender is still live')
+            finally:
+                process.stdin.close()
+        self.native.assert_not_called()
+        self.assertEqual(self.receipt(), before)
+
+    def test_reconcile_typed_report_in_its_unique_subthread_then_wait(self):
+        self.thread('open')
+        head = 'a' * 40
+        self.branch.return_value = head
+        self.cut_off_send(lambda: self.thread('report', kind='release_ready', pr=42, head=head, text='Gate'))
+        question = self.receipt()['question']
+        self.run_history(self.native_history_row(type='question', subject='TASK-1: release_ready',
+                                                  thread_id=question['thread_id'], body='Gate',
+                                                  payload=question['payload']))
+        with patch.object(lane_threads, '_sender_stopped'):
+            self.assertEqual(self.reconcile_send('question')['message_id'], 'msg_original')
+        reply = {'id': 'msg_reply', 'thread_id': question['thread_id'], 'from_handle': 'main',
+                 'to_handle': 'pane', 'run_id': 'run_test', 'type': 'status',
+                 'subject': 'Re: TASK-1: release_ready', 'body': 'Approved'}
+        self.native.return_value = {'messages': [reply], 'count': 1}
+        self.assertEqual(self.thread('wait', timeout=60)['reply'], reply)
+        self.assertIn('Question: msg_original', self.pad.call_args.args[-1])
+
+    def test_reconcile_next_report_resumes_via_normal_known_id_retry(self):
+        self.settle()
+        self.cut_off_send(lambda: self.thread('needs-next'))
+        report = self.receipt()['next_report']
+        self.run_history(self.native_history_row(type='question', subject='TASK-1: NEEDS-NEXT-REF',
+                                                  body=report['body']))
+        with patch.object(lane_threads, '_sender_stopped'):
+            self.assertEqual(self.reconcile_send('next')['message_id'], 'msg_original')
+        self.native.reset_mock()
+        self.assertEqual(self.thread('needs-next')['message_id'], 'msg_original')
+        self.native.assert_not_called()
+
+    def test_reconcile_park_then_append_without_resending(self):
+        self.thread('open')
+        with patch.object(lane_threads, '_park_evidence', return_value=({'branch': 'task-1', 'head': 'a' * 40},
+                                                                       None, '')):
+            self.cut_off_send(lambda: self.thread('parked', resume_note='park-note'))
+        park = self.receipt()['park']
+        self.run_history(self.native_history_row(subject='TASK-1: PARKED', body=park['body']))
+        with patch.object(lane_threads, '_sender_stopped'):
+            self.assertEqual(self.reconcile_send('park')['message_id'], 'msg_original')
+        self.native.reset_mock()
+        self.assertTrue(self.thread('parked', resume_note='park-note')['settled'])
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'PARKED')
+        self.native.assert_not_called()
+
     def test_external_merge_settlement_drives_same_ref_ready_and_retirement(self):
         self.thread('open')
         url = 'https://api.github.com/repos/owner/consumer'
@@ -976,6 +1141,18 @@ class LaneThreadTests(unittest.TestCase):
         self.assertTrue(followup['sent'])
         self.assertEqual(followup['previous_answer'], {
             'question': earlier['message_id'], 'question_subject': earlier['subject'], 'reply': reply})
+
+    def test_question_and_report_name_earlier_question_when_liveness_cannot_be_proved(self):
+        self.thread('open')
+        earlier = self.thread('question', body='Change scope?', subject='Scope')
+        self.native.reset_mock()
+        self.lease.return_value = {'held': [], 'unknown': []}
+        expected = (f'not sent: earlier question {earlier["message_id"]} ({earlier["subject"]!r}) '
+                    f'on {earlier["thread_id"]} is not recorded; run thread wait TASK-1')
+        self.invoke_cli('thread', 'question', 'TASK-1', '--body', 'More?', error=expected)
+        self.invoke_cli('thread', 'report', 'TASK-1', '--kind', 'release_ready', '--pr', '42',
+                        '--head', 'a' * 40, 'Release?', error=expected)
+        self.native.assert_not_called()
 
     def test_question_refuses_unreadable_or_incomplete_history_and_failed_recording(self):
         self.thread('open')
