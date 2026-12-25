@@ -257,7 +257,11 @@ def main():
         if c.get('lane_log') == 'log':
             if args.command == 'thread':
                 from . import lane_threads
-                result = lane_threads.execute(c, args)
+                try:
+                    result = lane_threads.execute(c, args)
+                except lane_threads.QuestionNotSent as e:
+                    print(e, file=sys.stderr)
+                    return 2
                 if args.thread_command == 'check':
                     for message in result['messages']:
                         print(json.dumps(message))

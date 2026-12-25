@@ -11,9 +11,13 @@ to handle separately.
 Use exactly one decision channel: `fleet thread question REF --body
 'proposal/risk/decision'`. It sends the native question itself; no separate direct
 send/ask/question is needed. Success JSON confirms `sent: true` with native
-`message_id`, `thread_id` subthread and a notice. A pending question refuses with
-its ID/subthread; resume `thread wait`, never resend. If Orca reports a request
-ID for an uncertain question (including a typed report), ready, needs-next, or
+`message_id`, `thread_id` subthread and a notice. In log mode, a pending decision
+triggers one non-consuming history lookup. If Fleet can record its reply, it
+sends the new question and includes the older ruling as `previous_answer`.
+Otherwise, `not sent` means the new question did not reach Main. Run
+`thread wait REF` for the named earlier question before retrying the new one.
+Do not pipe `fleet thread` commands; check their exit status. If Orca reports a
+request ID for an uncertain question (including a typed report), ready, needs-next, or
 PARK send, Fleet saves it and looks up the receipt once with `request-show`.
 Only a matching, completed send receipt recovers the message ID. Without that
 proof, reconcile with Main/native history. Never use `send --retry-request`:
@@ -34,6 +38,9 @@ metadata rows per attempt, never bodies; canonical question replies retain the
 decision body for Pad retries. Any ledger write lazily compacts old indexes,
 including archived attempts. Unrelated mail is not retained; inspect other inbox
 types separately. Only questions, Main decisions and outcomes go to Pad.
+In log mode, compare `question` and `question_subject` to the intended request;
+`reply_already_recorded` is true if the answer was already recorded when the
+wait first examined the receipt.
 Per-task locks wait at most 15s, then exit 4 with `thread busy` and holder
 PID/operation/UTC start. The wait returns after the decision is copied
 to Pad; restart/Pad-write retry reuses that private copy. Native terminal history

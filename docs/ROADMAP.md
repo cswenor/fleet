@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-684:** [Log-mode task threads](main/task-threads.md#builder-task-threads)
+record an available earlier answer before sending a new question, or say
+explicitly that the new question was not sent. Waits identify the question and
+whether its answer was already recorded.
+
 **TASK-682:** Task threads, guarded retirement and emergency stop retry an exact
 unanswered omp session lease within a bounded window. Unknown never authorizes
 input; retirement and stop refresh mutable target proof after retries.

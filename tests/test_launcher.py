@@ -1723,6 +1723,8 @@ class RestartTests(unittest.TestCase):
                 self.assertIn('thread needs-next TASK-123 [--pr N]', text)
                 self.assertIn('INDEPENDENT REVIEW GATE', text)
                 self.assertIn('Supervisor wake is unavailable', text)
+                self.assertEqual(text.count('A line starting with "not sent" means Main has not seen the new question.'), 1)
+                self.assertIn('Do not pipe fleet thread commands into other commands; that hides the exit code.', text)
                 self.assertNotIn('thread reopen TASK-123', text)
                 self.assertNotIn('thread stop TASK-123', text)
             return self._native_logged_start(c, *args)
