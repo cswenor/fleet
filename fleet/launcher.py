@@ -1356,7 +1356,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False,
             f'For PARK, start the resume note with "{ref} resume: Next-Action:" and run parked without first settling a result. '
             'PARKED uses its own receipt, not ready or needs-next. These log-mode instructions supersede incompatible project footer steps.\n'
             'A line starting with "not sent" means Main has not seen the new question. Do not pipe fleet thread commands into other commands; that hides the exit code.\n'
-            'Give sending fleet thread commands at least 180 seconds of tool time. After a cut-off send, ask Main to reconcile the receipt; never resend an ambiguous send yourself.\n'
+            'Give sending fleet thread commands at least 180 seconds of tool time. For a cut-off result, ask Main to reconcile it; never resend an ambiguous send yourself.\n'
             if logged else '')
         no_pr_retirement = '' if logged else ' Main-recorded exact-launch no-PR retirement evidence also qualifies.'
         prompt = f'''Pad-Ref: {ref}

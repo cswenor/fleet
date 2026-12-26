@@ -93,35 +93,30 @@ actions containing markers, including `Fix the TODO` or `TODO_handler`.
 Error-ended retirement makes the same check in addition to its existing
 angle-field guard. Main still checks the action before restart.
 Unresolved sends stay fenced; retry a known message ID only to finish recording.
-The same receipt lookup applies to result, question/report, ready/needs-next and
-PARK. Publication rules are unchanged.
+Question/report, ready/needs-next and PARK keep the same request receipt lookup
+and duplicate-send fences. The result recovery below does not change those paths.
 
-### Reconcile a cut-off send
+### Reconcile a cut-off result
 
-Give sending `fleet thread` commands at least 180 seconds of tool time. If a
-send is cut off, builders must not resend on their own. From the configured
-Run-bound Main terminal, reconcile the **current** log-mode launch:
+Give sending `fleet thread` commands at least 180 seconds of tool time. For a
+cut-off `result`, the configured Run-bound Main terminal can settle only the
+**current** log-mode launch with its saved result text:
 
 ```sh
-fleet --config CONFIG thread reconcile-send REF --slot SLOT --launch EXACT_ID
+fleet --config CONFIG thread reconcile-result REF --slot SLOT --launch EXACT_ID
 ```
 
-The default kind is `result`; use `--kind question` for a question or typed
-report, `--kind next` for ready or needs-next, or `--kind park` for PARK. Always
-pass the launch's primary Pad ref, not the next ref. Under the slot lease, the
-command refuses a live sender or a receipt less than 180 seconds old. It only
-reads native Run history; it never sends or consumes mail. It requires full,
-untruncated history reaching before the possible send window. Conflicting
-matches, multiple matches, and unreadable history leave the receipt unchanged.
+Under the slot lease it refuses a live sender and checks the ordinary result
+evidence. It reads native Run history without sending or consuming mail. One
+exact match in a full response confirms the message ID; no match or an incomplete
+response settles on Pad without confirming native delivery. Conflicting, multiple,
+malformed or unreadable results refuse. The receipt records the Main identity
+and history observation. Retry this command after a failed Pad write.
 
-One exact match saves the message ID and finishes result settlement on Pad.
-Rerun the same command after a failed Pad write. For the other kinds the builder
-finishes from the known ID: `thread wait` for question/report, or the original
-ready/needs-next/PARK command with the same arguments. No match with complete
-history and no saved native request ID clears just the unfinished send. Main
-can then tell the builder to retry normally. The attempt receipt keeps the
-history and operator evidence; don't edit receipts to force recovery.
-Legacy threads and Main-to-builder steering are not covered.
+The builder's original `thread result` returns the settled receipt without
+sending again. Ordinary readiness and retirement still check their own evidence.
+Attested retirement requires a confirmed result message and refuses a Main
+settlement without one. Never clear a receipt or resend an ambiguous result.
 
 Never bind a lane terminal to a Run, even during a scratch proof. Health marks
 known bound slot terminals `owner_delivery_broken` and preserves unknown binding

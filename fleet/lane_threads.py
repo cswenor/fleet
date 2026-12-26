@@ -1,9 +1,7 @@
 """Disposable task thread receipts; only the lane fold grants ownership."""
 from contextlib import contextmanager
-from datetime import datetime
 from hashlib import sha256
 import json
-from math import floor, isfinite
 import os
 from pathlib import Path
 import re
@@ -21,10 +19,8 @@ from .parking import _has_cross_repo_marker
 
 
 _COMMANDS = ('open', 'question', 'report', 'wait', 'send', 'check',
-             'result', 'ready', 'needs-next', 'parked', 'reconcile-send')
+             'result', 'ready', 'needs-next', 'parked', 'reconcile-result')
 _INBOX_LIMIT = 1000
-_SEND_MARGIN = 180
-_RECOVERY_KEYS = {'result': 'result', 'question': 'question', 'next': 'next_report', 'park': 'park'}
 
 
 class QuestionNotSent(ValueError):
@@ -82,7 +78,7 @@ def _submit(c, receipts, save, key, report, *args, before_intent=None, recover=F
         def intent():
             if before_intent is not None:
                 before_intent()
-            report.update(status='sending', sending_at=time.time())
+            report['status'] = 'sending'
             receipts[key] = report
             save()
 
@@ -126,16 +122,17 @@ def _deliver(c, lane, slot, attempt, save, key, report, *, kind, subject, label)
 
     _submit(c, attempt, save, key, report, '--from', lane.terminal,
             '--to', 'run:' + lane.request['run'], '--type', kind, '--thread-id',
-            thread_id, '--subject', subject, before_intent=check_completion, recover=True)
+            thread_id, '--subject', subject, before_intent=check_completion, recover=key in ('next_report', 'park'))
     _record_delivery(c, lane, slot, attempt, save, report, label)
 
 
 def _record_delivery(c, lane, slot, attempt, save, report, label):
-    thread_id = attempt['thread_id']
     if not report.get('recorded'):
-        threads.pad(c, lane.ref, f'Pad-Ref: {lane.ref}\nFleet task thread: {thread_id}\n'
+        evidence = ('native message not confirmed; settled by Main from the saved text'
+                    if report['status'] == 'settled_by_main' else report['message_id'])
+        threads.pad(c, lane.ref, f'Pad-Ref: {lane.ref}\nFleet task thread: {attempt["thread_id"]}\n'
                     f'Attempt: {lane.launch_id}\nBranch: {lane.request["branch"]}\nSlot: {slot}\n'
-                    f'{label}: {report["message_id"]}\n{report["body"]}')
+                    f'{label}: {evidence}\n{report["body"]}')
         report['recorded'] = True
         save()
 
@@ -229,37 +226,53 @@ def _question(c, lane, slot, attempt, save, args):
     return result
 
 
-def _result(c, lane, slot, attempt, save, body, *, repo=None, pr=None, branch=None, head=None):
+def _result_input(c, attempt, body, repo, pr, branch, head):
     if _pending_decision(attempt):
         raise ValueError('pending decision must be resolved and recorded before settlement')
-    if not body.strip():
+    if not isinstance(body, str) or not body.strip():
         raise ValueError('thread result requires a nonempty outcome')
     fields = (repo, pr, branch, head)
-    external = any(value is not None for value in fields)
-    if external:
+    if any(value is not None for value in fields):
         if any(value is None for value in fields):
             raise ValueError('external merge attribution requires --repo, --pr, --branch and --head together')
         if lane_completion._NO_PR.search(body):
             raise ValueError('external merge attribution cannot include a No-PR result')
         repo = external_repo(c, repo)
+    return repo, pr, branch, head
+
+
+def _result_fields(proof):
+    return tuple(proof.get(key) for key in ('repo', 'pr', 'source_branch', 'head_sha'))
+
+
+def _prepare_result(c, lane, body, repo, pr, branch, head):
+    if repo is not None:
+        proof = lane_completion.select_external_merge(c, lane, repo=repo, pr=pr, branch=branch, head=head)
+        return {'external_merge': proof, 'input_body': body, 'body': (
+            f'{body}\nPublished: https://github.com/{repo}/pull/{pr}\n'
+            f'External merge: repository ID {proof["pr_repo_id"]}, branch {branch}, head {head}')}
+    if lane_completion._NO_PR.search(body):
+        lane_completion._require_clock(c)
+        if time.time() < lane.accepted_at + lane_completion._MARGIN:
+            raise ValueError('wait at least 60 seconds after launch before settling a no-PR result')
+    return {'body': body}
+
+
+def _result(c, lane, slot, attempt, save, body, *, repo=None, pr=None, branch=None, head=None):
+    fields = _result_input(c, attempt, body, repo, pr, branch, head)
     report = attempt.get('result')
     if report is None:
-        report = {'body': body}
-        if external:
-            proof = lane_completion.select_external_merge(c, lane, repo=repo, pr=pr, branch=branch, head=head)
-            report.update(external_merge=proof, input_body=body, body=(
-                f'{body}\nPublished: https://github.com/{repo}/pull/{pr}\n'
-                f'External merge: repository ID {proof["pr_repo_id"]}, branch {branch}, head {head}'))
-        elif lane_completion._NO_PR.search(body):
-            lane_completion._require_clock(c)
-            if time.time() < lane.accepted_at + lane_completion._MARGIN:
-                raise ValueError('wait at least 60 seconds after launch before settling a no-PR result')
+        report = _prepare_result(c, lane, body, *fields)
     else:
         if body != report.get('input_body', report['body']):
             raise ValueError('result already journaled with a different body')
-        proof = report.get('external_merge', {})
-        if (repo, pr, branch, head) != tuple(proof.get(key) for key in ('repo', 'pr', 'source_branch', 'head_sha')):
+        if fields != _result_fields(report.get('external_merge', {})):
             raise ValueError('result already journaled with different external merge evidence')
+        if report['status'] == 'settled_by_main':
+            _live(c, lane, slot)
+            if 'handoff_boundary' not in report:
+                raise ValueError('Main is settling this result; rerun thread reconcile-result from Main')
+            return report
     _deliver(c, lane, slot, attempt, save, 'result', report, kind='status',
              subject=f'{lane.ref}: result', label='Result report')
     return _settle_result(report, save)
@@ -641,13 +654,10 @@ def _require_same_ref_ready(c, lane):
                                    comment_id=completion['handoff'])
 
 
-def _attempt_name(lane):
-    return f'{lane.slot}-thread-{sha256(lane.launch_id.encode()).hexdigest()}'
-
-
 def _read_attempt(c, lane, *, parked_replay=False):
     # The slot lease covers the read and every atomic replacement.
-    name = _attempt_name(lane)
+    digest = sha256(lane.launch_id.encode()).hexdigest()
+    name = f'{lane.slot}-thread-{digest}'
     scope = {field: getattr(lane, field) for field in (
         'slot', 'seq', 'launch_id', 'session_id', 'terminal', 'incarnation')}
     if parked_replay:
@@ -689,7 +699,7 @@ def _attempt(c, args, slot, caller=None, *, timeout=_io_timeout):
         def save():
             state.write(c, name, attempt)
 
-        if command not in ('parked', 'reconcile-send') and 'park' in attempt:
+        if command != 'parked' and 'park' in attempt:
             raise ValueError('PARK report in progress; finish the same park receipt or reconcile it')
         yield log, lane, attempt, save
 
@@ -710,107 +720,77 @@ def _sender_stopped(send_args):
             continue  # The process exited during the scan.
 
 
-def _send_matches(c, to, sender, thread_id, kind, subject, report, since):
+def _result_history(c, lane, thread_id, to, body):
     history = _inbox(c, to, _io_timeout)
     messages = history['messages']
-    if history.get('truncated') or len(messages) >= _INBOX_LIMIT:
-        raise ValueError('native Run history is incomplete')
-    oldest = None
+    truncated = history.get('truncated', False)
+    if type(truncated) is not bool or len(messages) > _INBOX_LIMIT:
+        raise ValueError('native Run history has invalid completeness fields')
+
     ids, matches = set(), []
     for row in messages:
         message_id = row.get('id')
         if (not isinstance(message_id, str) or not re.fullmatch(r'msg_[A-Za-z0-9_-]+', message_id)
-                or message_id in ids or row.get('to_handle') != to or row.get('run_id') != to.removeprefix('run:')
-                or not isinstance(row.get('from_handle'), str) or 'thread_id' not in row
-                or not isinstance(row['thread_id'], (str, type(None)))):
+                or message_id in ids or row.get('to_handle') != to or row.get('run_id') != lane.request['run']
+                or not isinstance(row.get('from_handle'), str) or not row['from_handle']
+                or 'thread_id' not in row or not isinstance(row['thread_id'], (str, type(None)))):
             raise ValueError('native Run history has unreadable message identity')
         ids.add(message_id)
-        try:
-            date = datetime.fromisoformat(row['created_at'])
-            if date.utcoffset() is None:
-                raise ValueError('missing timezone')
-            stamp = date.timestamp()
-        except (KeyError, TypeError, ValueError, OverflowError) as exc:
-            raise ValueError('native Run history has an unreadable timestamp') from exc
-        oldest = stamp if oldest is None else min(oldest, stamp)
-        if stamp < since or row['from_handle'] != sender or row['thread_id'] != thread_id:
+        if row['from_handle'] != lane.terminal or row['thread_id'] != thread_id:
             continue
         if (not isinstance(row.get('type'), str) or not isinstance(row.get('subject'), str)
                 or not isinstance(row.get('body'), str) or 'payload' not in row):
             raise ValueError('native Run history has an unreadable message in the task thread')
-        if (row['type'], row['subject']) == (kind, subject):
-            if (row['body'], row['payload']) != (report['body'], report.get('payload')):
-                raise ValueError('native message conflicts with the journaled send content')
+        if row['subject'] == f'{lane.ref}: result':
+            if (row['type'], row['body'], row['payload']) != ('status', body, None):
+                raise ValueError('native message conflicts with the journaled result')
             matches.append(message_id)
-    # A short list alone is not a retention watermark. Require the history to
-    # reach before the possible send window, including native second rounding.
-    if oldest is None or oldest >= since:
-        raise ValueError('native Run history is incomplete before the send window')
     if len(matches) > 1:
-        raise ValueError('several native messages match the journaled send')
-    return (matches[0] if matches else None), len(messages), oldest
+        raise ValueError('several native messages match the journaled result')
+    incomplete = truncated or len(messages) == _INBOX_LIMIT
+    return {
+        'count': len(messages), 'incomplete': incomplete,
+        'matching_message_id': matches[0] if matches else None,
+    }
 
 
-def _send_route(ref, thread_id, key, report):
-    if key == 'question':
-        return 'question', report['subject'], report['thread_id']
-    if key == 'next_report':
-        next_ref = report['next_ref']
-        subject = f'{ref}: FRESH-READY {next_ref}' if next_ref is not None else f'{ref}: NEEDS-NEXT-REF'
-        return 'question', subject, thread_id
-    return 'status', f'{ref}: {"PARKED" if key == "park" else "result"}', thread_id
-
-
-def _reconcile_send(c, args):
-    caller = steering._main(c, operation='send reconciliation')
+def _reconcile_result(c, args):
+    caller = steering._main(c, operation='result reconciliation')
     slot = str(Path(args.slot).resolve())
     if slot not in c['builder']['slots']:
-        raise ValueError('send reconciliation requires the exact configured slot')
-    key = _RECOVERY_KEYS[args.kind]
+        raise ValueError('result reconciliation requires the exact configured slot')
     with _attempt(c, args, slot) as (_, lane, attempt, save):
         if lane.launch_id != args.launch:
-            raise ValueError('send reconciliation requires the exact current launch ID')
-        report = attempt.get(key, {})
-        audit = attempt.get('send_reconciliations', [])
-        message_id = report.get('message_id')
-        if report.get('status') == 'sent' and any(
-                entry['kind'] == args.kind and entry.get('message_id') == message_id for entry in audit):
-            # A prior reconciliation may have obtained the ID before a failed
-            # Pad write. Finish the same result without consulting history again.
-            pass
-        elif (report.get('status') == 'sending' and not message_id
-              and isinstance(report.get('body'), str)):
-            lane_completion._require_clock(c)
-            path = state.directory(c) / (_attempt_name(lane) + '.json')
-            since = report.get('sending_at', lane.accepted_at)
-            observed_at = time.time()
-            if (type(since) not in (int, float) or not isfinite(since) or since < lane.accepted_at
-                    or observed_at - max(since, path.stat().st_mtime) < _SEND_MARGIN):
-                raise ValueError(f'wait at least {_SEND_MARGIN} seconds after the unfinished receipt write')
-            kind, subject, thread_id = _send_route(lane.ref, attempt['thread_id'], key, report)
+            raise ValueError('result reconciliation requires the exact current launch ID')
+        report = attempt.get('result', {})
+        if report.get('status') == 'sending' and 'message_id' not in report:
+            body = report.get('body')
+            if not isinstance(body, str) or not body.strip():
+                raise ValueError('result reconciliation requires a saved nonempty result')
+            proof = report.get('external_merge', {})
+            if not isinstance(proof, dict):
+                raise ValueError('saved external merge evidence is invalid')
+            fields = _result_input(c, attempt, report.get('input_body', body), *_result_fields(proof))
+            checked = _prepare_result(c, lane, report.get('input_body', body), *fields)
+            if checked['body'] != body or checked.get('external_merge') != report.get('external_merge'):
+                raise ValueError('saved result does not match the ordinary result evidence')
+            thread_id = attempt['thread_id']
             to = 'run:' + lane.request['run']
-            _sender_stopped(('--from', lane.terminal, '--to', to, '--type', kind, '--thread-id', thread_id))
-            message_id, count, oldest = _send_matches(c, to, lane.terminal, thread_id, kind, subject,
-                                                       report, floor(since))
-            if message_id is None and report.get('request_id'):
-                raise ValueError('known native request ID still unresolved; inspect request-show, never resend')
-            audit.append({'kind': args.kind, 'main': caller, 'at': observed_at, 'sender': lane.terminal,
-                          'to': to, 'thread_id': thread_id, 'since': floor(since), 'history_count': count,
-                          'history_oldest': oldest, 'message_id': message_id})
-            attempt['send_reconciliations'] = audit
-            if message_id is None:
-                del attempt[key]
+            _sender_stopped(('--from', lane.terminal, '--to', to, '--type', 'status', '--thread-id', thread_id))
+            observed = _result_history(c, lane, thread_id, to, body)
+            report['reconciliation'] = {'main': caller, 'at': time.time(), 'history': observed}
+            if observed['incomplete'] or observed['matching_message_id'] is None:
+                report['status'] = 'settled_by_main'
             else:
-                report.update(status='sent', message_id=message_id)
+                report.update(status='sent', message_id=observed['matching_message_id'])
+            # Persist the decision before Pad. Neither branch can start a send.
             save()
-        else:
-            raise ValueError('no unfinished send of that kind on this exact launch')
-        if message_id is not None and key == 'result':
-            _record_delivery(c, lane, slot, attempt, save, report, 'Result report')
-            _settle_result(report, save)
-        return {'ref': lane.ref, 'attempt': lane.launch_id, 'kind': args.kind, 'message_id': message_id,
-                'event': 'recovered' if message_id is not None else 'cleared-unsent',
-                'settled': 'settled_at' in attempt.get('result', {})}
+        elif report.get('status') not in ('sent', 'settled_by_main') or 'reconciliation' not in report:
+            raise ValueError('no unfinished result on this exact launch')
+        _record_delivery(c, lane, slot, attempt, save, report, 'Result report')
+        _settle_result(report, save)
+        return {'ref': lane.ref, 'thread_id': attempt['thread_id'], 'attempt': lane.launch_id, 'slot': slot,
+                'settled': True, **report}
 
 
 def _wait(c, args, caller):
@@ -859,7 +839,8 @@ def _reply_order(reply):
 def _inbox(c, terminal, timeout):
     history = request(c, 'inbox', '--terminal', terminal, '--limit', str(_INBOX_LIMIT), timeout=timeout())
     messages = history.get('messages')
-    if (not isinstance(messages, list) or history.get('count') != len(messages)
+    count = history.get('count')
+    if (not isinstance(messages, list) or type(count) is not int or count != len(messages)
             or any(not isinstance(message, dict) for message in messages)):
         raise ValueError('invalid terminal inbox')
     return history
@@ -1021,8 +1002,8 @@ def execute(c, args):
     threads._name(args.ref)
     if command == 'send':
         return _send(c, args)
-    if command == 'reconcile-send':
-        return _reconcile_send(c, args)
+    if command == 'reconcile-result':
+        return _reconcile_result(c, args)
     caller = os.environ.get('ORCA_TERMINAL_HANDLE')
     if not caller or caller == c['coordinator']['terminal']:
         raise ValueError('log-mode threads require the builder terminal identity')
