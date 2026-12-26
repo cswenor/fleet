@@ -259,8 +259,13 @@ a PR can have multiple enrolled heads, and multiple PRs can share a head.
 
 ```sh
 python3 scripts/shadow_metrics.py --repo EvermoreVTT/evermore \
-  --app evermore-fleet-review-shadow cohort.json
+  --app evermore-fleet-review cohort.json
 ```
+
+Use `evermore-fleet-review` from the 2026-12-24 rename onward and
+`evermore-fleet-review-shadow` for earlier check runs that still report the
+old slug. `--app` matches one slug exactly; for a cohort spanning the rename,
+run the script once per slug.
 
 The script uses authenticated `gh` to read all pages of check runs once per
 distinct head. It makes no GitHub writes. It filters by check name, App and

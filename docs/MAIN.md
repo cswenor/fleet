@@ -19,13 +19,13 @@ Stable checkout: `/home/dev/dev/cswenor/fleet`. Private installation config:
 `~/.config/fleet/fleet.yml` (no token embedded). Two reusable slots:
 `/home/dev/orca/workspaces/fleet/fleet-phase1` and
 `/home/dev/orca/workspaces/fleet/fleet-lane2`.
-Reserved Run: **run_ca3dd4d80c5a**. Current coordinator shell:
-**term_b69e32e9-2ad2-4e9d-8ea2-419f2ee94c00** (runtime-scoped, re-list if stale).
+Reserved Run: **run_ca3dd4d80c5a**. The private config's `coordinator.terminal`
+identifies the coordinator shell. Handles are runtime-scoped; re-list if stale.
 
 Exact startup command, to run in that reserved Orca shell:
 
 ```sh
-cd /home/dev/dev/cswenor/fleet && omp --model openai-codex/gpt-6.2-sol --thinking medium 'You are fleet Main. Read .omp/AGENTS.md, docs/MAIN.md, docs/ROADMAP.md, docs/orca-feature-map.md, then fleet Pad PLAN-9 and DOC-19 with all comments. Coordinate all remaining roadmap tasks; never implement. Bind run_ca3dd4d80c5a from your own Orca terminal, inspect fleet status, brief fresh Sol medium builders only via fleet launch. Do not touch Project Alpha builder terminals. Report evidence and owner decisions; use event-driven background waits, never model-turn polling.'
+cd /home/dev/dev/cswenor/fleet && omp --model anthropic/claude-opus-5-6 --thinking xhigh 'You are fleet Main. Read .omp/AGENTS.md, docs/MAIN.md, docs/ROADMAP.md, docs/orca-feature-map.md, then fleet Pad PLAN-9 and DOC-19 with all comments. Coordinate all remaining roadmap tasks; never implement. Bind run_ca3dd4d80c5a from your own Orca terminal, inspect fleet status, brief fresh Sol medium builders only via fleet launch. Do not touch Project Alpha builder terminals. Report evidence and owner decisions; use event-driven background waits, never model-turn polling.'
 ```
 
 Before entering the command, Project Alpha Main should read the reserved terminal's
@@ -59,8 +59,9 @@ fleet --config ~/.config/fleet/fleet.yml may-start --json
 systemctl --user is-active fleet-cswenor-fleet.service
 ```
 
-Fleet's project default for Main is Sol 6.2 medium. Helper roles and allowed
-native fallback chains still mirror Project Alpha; advisors are off. Builders
+Fleet's project default for Main is Opus 5.6 `xhigh`. The `advisor` role and
+Sol's fallback use Opus 5.6 `high`; advisors are off. The `smol` and
+`fast_worker` roles stay on Sonnet 5.5 `medium`. Builders
 get a stronger launch overlay: Sol medium,
 no model fallback, reserve fail-closed, 200K fixed compaction, extended context off.
 No automatic Pad dispatcher exists yet. Quota reserve withholds new launches;

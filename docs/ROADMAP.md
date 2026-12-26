@@ -22,10 +22,17 @@ statuses are `open`, `in-progress`, `done`, `cancelled`, not elsewhere's `todo`.
 | 5 | Builders use async builds/CI; supervisor relays PR/review/queue/merge events | `fleet watch-pr` surfaces PR, review and queue transitions. TASK-646 adds [idle, unowned PR status and opt-in notices](main/github-watch.md#idle-unowned-prs); other supervisor PR relays stay retired. |
 | 6 | Per-project supervisor: health, PR watcher, Pad dispatcher, quota, snapshot | Health/watch/push/install implemented. TASK-12 adds read-only `fleet next` proposals; owner chose Main-confirmed explicit launch, never automatic starts. |
 | 7 | Quota reserve, no silent builder fallback, fail-closed | New launches withheld with unknown/stale/reserve/cap/disk failure. PARK is explicit (TASK-542); saved-reset consent remains explicit, with no spending command. |
-| 8 | Fresh task context; Sol compaction fixed ~200K; extended context off | `fleet launch` overlay enforces `f200000`, no auto-resume, extendedContext false. Repo config also fixes threshold; native Main/helper fallback policy mirrors Project Alpha, builder overlay overrides it. |
+| 8 | Fresh task context; Sol compaction fixed ~200K; extended context off | `fleet launch` overlay enforces `f200000`, no auto-resume, extendedContext false. Repo config also fixes the threshold; the builder overlay overrides native Main/helper fallbacks. |
 | 9 | Read-only central with 24h PRs/commits/queue/builders/model/quota/disk; outage independent | Implemented the central host/the PaaS central, per-project systemd supervisors. Distinct project tokens; tailnet-only view, no controls. |
 | 10 | Decision rights, initially Project Alpha standing policy | Generic template adopted (TASK-14); TASK-15 adds typed decision requests and durable task threads. Project Alpha standing policy stays Project Alpha-owned via TASK-16 coordination. |
 | 11 | Project Alpha tier-e CI produces CG + stock1000 + affected-consumer 200; retire local cohorts | Project Alpha repo/lane work under Project Alpha Main, not fleet implementation. TASK-16 tracks acceptance links. |
+
+**Current Main default (TASK-680; owner via Hestia, 2026-12-22; PLAN-9):**
+[Fleet Main starts](MAIN.md#start) on Opus 5.6 `xhigh`, superseding TASK-589.
+The `advisor` role and Sol's fallback use Opus 5.6 `high`; `smol` and
+`fast_worker` stay on Sonnet 5.5 `medium`. Builders and independent reviewers
+stay on Sol 6.2 medium. The [onboarding runbook](../.omp/skills/fleet/references/onboarding.md)
+and new-project templates carry the new defaults. No live restart or rollout.
 
 ## Decisions log (2026-11-06)
 

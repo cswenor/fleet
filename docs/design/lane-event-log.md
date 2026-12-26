@@ -523,11 +523,12 @@ to a recorded attempt.
 |---|---|---|
 | Completion evidence refused or unavailable | Unchanged; no retirement intent or input | Fix the evidence before trying again |
 | Before one `/exit` | `RETIRING` with exact exit intent | Do not resend; reconcile must settle it |
-| Correlated input receipt, clean native terminal exit and exact OMP gone | `SETTLED` | No repeat input; closure observation still required |
-| Same pane witnessed disconnected and worktree empty | `FREE` | Main may separately invoke ordinary create-only `launch`; no automatic launch |
+| `/exit`: correlated input receipt, clean native terminal exit and exact OMP gone | `SETTLED` | No repeat input; closure observation still required |
+| `/exit`: same pane witnessed disconnected and worktree empty | `FREE` | Main may separately invoke ordinary create-only `launch`; no automatic launch |
+| [Lease-cutoff pane close](#disposable-builder-with-a-cut-off-session-log): exact OMP gone on the same boot, exact pane absent from a complete local roster | `SETTLED`; `FREE` once the worktree is empty | Reconcile without repeating the close; there is no disconnected pane to wait for |
 | Successor launch admission overlaps a slot sequence change | Current fold, unchanged by the stale launch | Recheck the slot and invoke a new launch only if authorized |
 
-The stock send reply names the pane handle and process incarnation, not an
+For `/exit`, the stock send reply names the pane handle and process incarnation, not an
 OMP PID. If OMP crashes between the idle proof and delivery, the PTY exits
 instead of returning to a shell. `retire` requires the send receipt plus a
 stock `terminal wait --for exit` witness for the same handle with a normal
@@ -535,7 +536,7 @@ zero exit status, and verifies the recorded OMP process no longer exists on
 the same boot. A crash, lost receipt, or missing witness cannot settle the
 retire. After committing `EXITED`, Fleet verifies the same pane incarnation
 is disconnected and confirms the worktree is empty. Absence alone does not
-release a lane. Fleet never closes the terminal or sends Ctrl-U here.
+release a lane. The `/exit` path does not close the terminal or send Ctrl-U.
 The reducer retains shell residue and release transitions for manual recovery
 of legacy-style panes; `retire` does not send input to those panes. For a held
 disposable lane, retain the log and use [disposable reconcile](#disposable-reconcile),
@@ -707,7 +708,8 @@ The thread receipt does not change lane ownership or release capacity.
 | Durable delivery state | Retry after interruption |
 |---|---|
 | No send receipt | Re-prove current completion and handoff. Cold capability/preflight failure writes no send receipt. |
-| `SENDING` | Do not resend. Only a proven local process-creation refusal removes this exact receipt; a crash before removal, post-start error, missing reply or timeout leaves it fenced. |
+| `SENDING` | Never resend an ambiguous send. Only a proven local process-creation refusal removes this exact receipt; a crash before removal, post-start error, missing reply or timeout leaves it fenced. |
+| Cut-off `result` fenced at `SENDING` | Run-bound Main may [settle the saved result without resending](../main/task-threads.md#reconcile-a-cut-off-result), even without a confirmed native message ID. Attested retirement still requires a confirmed ID. |
 | `SENT` with native ID | Record the same ID on Pad if needed, never resend or re-prove the historical send. A Pad write with a lost reply may leave a duplicate copy of the same ID. |
 | Pad recorded | Return the existing receipt. For result, finish durable settlement before sampling the separate investigation handoff boundary. |
 
