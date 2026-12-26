@@ -51,9 +51,12 @@ After `FREE`, Main can separately launch a different eligible ref or run
 `fleet --config CONFIG launch REF --slot SLOT --resume-parked` for the exact
 parked Pad item in that slot. Resume requires the recorded Fleet branch already
 checked out and neither `before_launch` nor `after_launch` configured. It starts
-a fresh session under normal admission. Once a different
-ref is accepted, the former ref returns to ordinary admission. Do not use legacy
-restart or reconcile, log-mode ready, or log-mode needs-next to release it.
+a fresh session under normal admission. A finished candidate parked in the
+launch repository can merge unchanged after resume and qualify for ordinary PR
+completion once the merge is at least 60 seconds after launch acceptance.
+Once a different ref is accepted, the former ref returns to ordinary admission.
+Do not use legacy restart or reconcile, log-mode ready, or log-mode needs-next
+to release it.
 
 ## Historical legacy PARK
 

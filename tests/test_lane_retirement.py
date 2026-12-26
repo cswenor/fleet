@@ -51,7 +51,7 @@ class LaneRetirementTests(unittest.TestCase):
         name, attempt = lane_threads._read_attempt(self.c, lane)
         self.merge = {'kind': 'merge', 'finished_ref': 'TASK-1', 'pr': 42,
                       'merged_at': lane.accepted_at + 60}
-        self.enterContext(patch.object(lane_retirement, 'select_merge', return_value=self.merge))
+        self.merge_check = self.enterContext(patch.object(lane_retirement, 'select_merge', return_value=self.merge))
         self.attempt = attempt | {'result': {
             'recorded': True, 'status': 'sent', 'message_id': 'result',
             'body': 'Verified behavior in PR 42.', 'settled_at': self.merge['merged_at'],
@@ -98,7 +98,7 @@ class LaneRetirementTests(unittest.TestCase):
 
     def native(self, c, *args):
         self.assertEqual(args[:1], ('terminal',))
-        self.assertEqual(args[2:4], ('--terminal', 'pane'))
+        self.assertEqual(args[2:4], ('--terminal', self.terminal['handle']))
         with self.assertRaises(state.LauncherBusy):
             with lanelog.locked(c, self.slot, existing=True):
                 self.fail('Orca action escaped the slot lease')
@@ -1040,11 +1040,11 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
         self.assert_successor_rejects_other_slots()
 
-    def record_park(self, note='note'):
+    def record_park(self, note='note', **checkout):
         lane = self.fold()
         name, attempt = lane_threads._read_attempt(self.c, lane)
         state.write(self.c, name, {'scope': attempt['scope'], 'recorded': True, 'park': {
-            'recorded': True, 'resume_note': note, 'message_id': 'park-message',
+            'recorded': True, 'resume_note': note, 'message_id': 'park-message', **checkout,
         }})
         with lanelog.locked(self.c, self.slot, existing=True) as log:
             log.append('parked', {**lanelog._launch_observation(lane), 'resume_note': 'note'},
@@ -1084,6 +1084,11 @@ class LaneRetirementTests(unittest.TestCase):
             self.retire(pr=None)
         self.assertEqual(self.actions, [])
         self.assertEqual(self.fold().phase, 'PARKED')
+
+    def test_cross_repo_park_does_not_authorize_an_old_fleet_head(self):
+        self.record_park(branch='task', head='a' * 40, repo_checkout={'head': 'b' * 40})
+        self.assertEqual(self.retire(pr=None)['phase'], 'FREE')
+        self.assertNotIn('parked_head', self.fold().released_completion)
 
     def test_park_retirement_fences_old_ref_until_replacement_is_accepted(self):
         self.record_park()
@@ -1141,7 +1146,7 @@ class LaneRetirementTests(unittest.TestCase):
         bindings = {**self.fold().request, 'base_head': base}
         self.journal.unlink()
         self.start(bindings)
-        self.record_park()
+        self.record_park(branch='task', head=parked_head)
         self.c['builder'].update(max=2, rules_file=rules.name, footer='', model='test/model',
                                  resolved_model='test/model', thinking='medium')
         self.c.update(hooks={}, orca='/orca',
@@ -1206,6 +1211,17 @@ class LaneRetirementTests(unittest.TestCase):
             self.assertEqual(self.journal.read_bytes(), seed)
             native.assert_not_called()
             pad_item.side_effect = None
+
+            git('switch', '-qc', 'scratch')
+            git('branch', '-f', 'task', base)
+            git('switch', '-q', 'task')
+            invoke(*resume)
+            self.assertNotIn('resumed_park', self.fold().request)
+
+            git('switch', '-q', 'scratch')
+            git('branch', '-f', 'task', parked_head)
+            git('switch', '-q', 'task')
+            self.journal.write_bytes(seed)
             receipt = invoke(*resume)
 
         self.assertEqual((receipt['phase'], receipt['branch']), ('STARTED', 'task'))
@@ -1214,6 +1230,30 @@ class LaneRetirementTests(unittest.TestCase):
         resumed = self.fold()
         self.assertEqual(resumed.request['base_head'], base)
         self.assertIsNone(resumed.released_completion)
+        self.assertEqual(resumed.request['resumed_park'], {'launch_id': 'launch', 'head': parked_head})
+
+        # Ordinary retirement reads the new attempt and journal, not the old PARK receipt.
+        old_attempt, = Path(self.slot).glob('slot-*-thread-*.json')
+        old_attempt.unlink()
+        name, attempt = lane_threads._read_attempt(self.c, resumed)
+        merged_at = resumed.accepted_at + 120
+        state.write(self.c, name, attempt | {'result': {
+            'recorded': True, 'message_id': 'resumed-result', 'body': 'Merged the candidate.',
+            'settled_at': merged_at,
+        }})
+        self.inventory['panes'] = [{'path': self.slot, 'terminal': 'new-pane', 'incarnation_id': 'new-inc'}]
+        self.terminal.update(new_pane)
+        self.sent['send'].update(handle='new-pane', prompt={'processIncarnation': 'new-inc'})
+        self.witness['wait']['handle'] = 'new-pane'
+        repo = {'id': 9, 'full_name': self.c['repo']}
+        pull = {'number': 42, 'merged_at': datetime.fromtimestamp(merged_at, timezone.utc).isoformat(),
+                'head': {'ref': 'task', 'repo': repo, 'sha': parked_head}, 'base': {'repo': repo}}
+        commit_proof = {'sha': parked_head, 'committer': {'date': git('show', '-s', '--format=%cI', parked_head)}}
+        self.merge_check.side_effect = lane_completion.select_merge
+        with (patch.object(lane_completion, 'run', return_value='yes'),
+              patch.object(lane_completion, 'gh', side_effect=[pull, commit_proof])):
+            self.assertEqual(lane_retirement.retire(self.c, self.slot, resumed.launch_id, pr=42)['phase'], 'FREE')
+        self.assertEqual(self.fold().released_completion['head_sha'], parked_head)
 
     def test_cli_continues_exact_retired_merge_with_same_ref_ready_on_a_new_branch(self):
         def git(*args):

@@ -106,10 +106,10 @@ def select_merge(c, lane: Snapshot, *, pr: int, allow_closed=False):
     root, _, head_sha, merged_at = _pull(c, lane, pr, exact_branch=True, allow_closed=allow_closed)
     if merged_at is None:
         return None
-    return _merge_head(c, lane, root, pr, head_sha, merged_at)
+    return _merge_head(c, lane, root, pr, head_sha, merged_at, ordinary=True)
 
 
-def _merge_head(c, lane, root, pr, head_sha, merged_at):
+def _merge_head(c, lane, root, pr, head_sha, merged_at, *, ordinary=False):
     cutoff = lane.accepted_at + _MARGIN
     if merged_at < cutoff:
         raise ValueError('PR merged less than 60 seconds after launch acceptance')
@@ -125,7 +125,12 @@ def _merge_head(c, lane, root, pr, head_sha, merged_at):
     if commit_sha != head_sha:
         raise ValueError('GitHub commit does not match the final PR head')
     if committed_at < cutoff:
-        raise ValueError('final head committed less than 60 seconds after launch acceptance')
+        resumed_head = lane.request.get('resumed_park', {}).get('head') if ordinary else None
+        if head_sha != resumed_head:
+            message = 'final head committed less than 60 seconds after launch acceptance'
+            if ordinary:
+                message += '; Main can use retire --attest-pr N --evidence TEXT after verifying the merge'
+            raise ValueError(message)
     return {'kind': 'merge', 'finished_ref': lane.ref, 'pr': pr, 'head_sha': head_sha,
             'merged_at': merged_at, 'committed_at': committed_at}
 
