@@ -163,6 +163,10 @@ def main():
     t.add_argument('--pr', type=int, help='external PR number (requires --repo, --branch and --head)')
     t.add_argument('--branch', help='exact external source branch')
     t.add_argument('--head', help='full final external PR head SHA')
+    t = commands.add_parser('reconcile-result', help='Main settles an unfinished log-mode result without sending')
+    t.add_argument('ref', help='primary Pad reference of the launch')
+    t.add_argument('--slot', required=True)
+    t.add_argument('--launch', required=True, help='exact current launch ID')
     t = commands.add_parser('ready', help='report the next handoff after settling the current attempt')
     t.add_argument('ref', help='next Pad reference')
     t.add_argument('--body', default='')
@@ -272,6 +276,8 @@ def main():
                                     'status', 'wait', 'may-start', 'next', 'orca-restart',
                                     'relays', 'critical-path', 'review-bot', 'install-service'):
                 raise ValueError('command unavailable in disposable log mode until full cutover')
+        elif args.command == 'thread' and args.thread_command == 'reconcile-result':
+            raise ValueError('thread reconcile-result is available only in disposable log mode')
         elif args.command == 'thread' and args.thread_command in ('ready', 'needs-next') and args.pr is not None:
             raise ValueError('thread ready/needs-next --pr is available only in disposable log mode')
         elif (args.command == 'thread' and args.thread_command == 'result'
