@@ -58,8 +58,9 @@ reconcile, log-mode ready, or log-mode needs-next to release a PARK.
 
 ### After the lane was reused
 
-For ordinary Fleet PARK in manual publication mode, an existing parked branch
-with work blocks a normal launch of the original ref. Preserve that branch:
+For ordinary Fleet PARK, a parked branch with work can block a normal launch
+of the original ref: Fleet refuses when it would select that branch.
+Preserve the parked branch:
 
 1. Main creates a new Pad item for the remaining work, naming the parked ref,
    resume note, branch, full head SHA, PR if any, and where to find results.
@@ -67,9 +68,12 @@ with work blocks a normal launch of the original ref. Preserve that branch:
 2. The builder opens its task thread on the prepared branch before switching.
    Confirm the local parked branch points to the recorded head, no worktree
    has it checked out, and tracked files are clean. Run
-   `git switch --no-guess --no-overwrite-ignore BRANCH`. Finish the work there
-   without amending a tested head. If the checks or switch fail, stop and
-   reconcile with Main.
+   `git switch --no-guess --no-overwrite-ignore BRANCH`. Recheck the branch,
+   full HEAD and tracked cleanliness before starting work. If the checks or
+   switch fail, stop and reconcile with Main. Finish without amending a
+   tested head. In `auto_merge` mode, follow the launch's [publication policy](review-and-publication.md#opt-in-botnative-auto-merge-mode)
+   for this PR and exact head (report, release or arming), and before any
+   push verify that the parked PR is no longer armed or queued.
 3. After the merge, the builder runs `thread result` on the new ref with the
    PR and final head in the body, then ends its turn without `ready` or
    `needs-next`. The Run-bound Main verifies the attribution and confirmed
