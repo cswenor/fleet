@@ -150,9 +150,9 @@ permission for paid resources, a shared-runtime restart or a cross-project rollo
 ### Runners and visibility
 
 Recheck repository visibility just before rules land on `main`. Treat it as
-current state, not a promise that a project stays private. For public repos
-with public access disabled on private runner groups, use GitHub-hosted
-runners. A fork PR can supply its own workflow, so only runner group settings,
+current state, not a promise that a project stays private. Keep public-repo
+access off on private runner groups and use GitHub-hosted runners for public
+repos. A fork PR can supply its own workflow, so only runner group settings,
 not workflow conditions, keep forks off private runners. Ask for workflow-run
 approval for all outside contributors.
 

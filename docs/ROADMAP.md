@@ -27,6 +27,12 @@ statuses are `open`, `in-progress`, `done`, `cancelled`, not elsewhere's `todo`.
 | 10 | Decision rights, initially Project Alpha standing policy | Generic template adopted (TASK-14); TASK-15 adds typed decision requests and durable task threads. Project Alpha standing policy stays Project Alpha-owned via TASK-16 coordination. |
 | 11 | Project Alpha tier-e CI produces CG + stock1000 + affected-consumer 200; retire local cohorts | Project Alpha repo/lane work under Project Alpha Main, not fleet implementation. TASK-16 tracks acceptance links. |
 
+**Current Main default (TASK-680; owner via Hestia, 2026-12-22; PLAN-9):**
+[Fleet Main starts](MAIN.md#start) on Opus 5.6 `xhigh`, superseding TASK-589.
+Claude helpers and native fallback entries use Opus 5.6 `high`; builders
+and independent reviewers stay on Sol 6.2 medium. The [onboarding runbook](../.omp/skills/fleet/references/onboarding.md)
+and new-project templates carry the new defaults. No live restart or rollout.
+
 ## Decisions log (2026-11-06)
 
 Phase 0 evidence: Orca 1.4.242, omp 18.13.1, TASK-2686 comment on historical
@@ -133,12 +139,6 @@ PLAN-2685. No product code or shared-runtime restart was performed.
   no shared restart/deployment. TASK-34 separately owns restart race/self-claim.
 
 ## Phase status and evidence
-
-**TASK-680 (owner via Hestia, 2026-12-22; PLAN-9):** [Fleet Main starts](MAIN.md#start)
-on Opus 5.6 `xhigh`, superseding TASK-589. Claude helpers and native fallback
-entries use Opus 5.6 `high`; builders and independent reviewers stay on Sol 6.2
-medium. The [onboarding runbook](../.omp/skills/fleet/references/onboarding.md) and
-new-project templates carry the new defaults. No live restart or rollout.
 
 **TASK-685:** Run-bound Main can [settle a cut-off log-mode result](main/task-threads.md#reconcile-a-cut-off-result)
 from its saved text without resending. The receipt distinguishes a recovered
