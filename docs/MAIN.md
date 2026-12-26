@@ -59,8 +59,9 @@ fleet --config ~/.config/fleet/fleet.yml may-start --json
 systemctl --user is-active fleet-cswenor-fleet.service
 ```
 
-Fleet's project default for Main is Opus 5.6 `xhigh`. Claude helper roles
-and fallback entries use Opus 5.6 `high`; advisors are off. Builders
+Fleet's project default for Main is Opus 5.6 `xhigh`. The `advisor` role and
+Sol's fallback use Opus 5.6 `high`; advisors are off. The `smol` and
+`fast_worker` roles stay on Sonnet 5.5 `medium`. Builders
 get a stronger launch overlay: Sol medium,
 no model fallback, reserve fail-closed, 200K fixed compaction, extended context off.
 No automatic Pad dispatcher exists yet. Quota reserve withholds new launches;

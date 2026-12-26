@@ -29,8 +29,9 @@ statuses are `open`, `in-progress`, `done`, `cancelled`, not elsewhere's `todo`.
 
 **Current Main default (TASK-680; owner via Hestia, 2026-12-22; PLAN-9):**
 [Fleet Main starts](MAIN.md#start) on Opus 5.6 `xhigh`, superseding TASK-589.
-Claude helpers and native fallback entries use Opus 5.6 `high`; builders
-and independent reviewers stay on Sol 6.2 medium. The [onboarding runbook](../.omp/skills/fleet/references/onboarding.md)
+The `advisor` role and Sol's fallback use Opus 5.6 `high`; `smol` and
+`fast_worker` stay on Sonnet 5.5 `medium`. Builders and independent reviewers
+stay on Sol 6.2 medium. The [onboarding runbook](../.omp/skills/fleet/references/onboarding.md)
 and new-project templates carry the new defaults. No live restart or rollout.
 
 ## Decisions log (2026-11-06)

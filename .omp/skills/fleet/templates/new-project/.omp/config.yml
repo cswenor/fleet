@@ -6,9 +6,8 @@ modelRoles:
   good_worker: openai-codex/gpt-6.2-sol:medium
   designer: openai-codex/gpt-6.2-sol:medium
   review: openai-codex/gpt-6.2-sol:medium
-  smol: anthropic/claude-opus-5-6:high
-  fast_worker: anthropic/claude-opus-5-6:high
-  advisor: anthropic/claude-opus-5-6:high
+  smol: anthropic/claude-sonnet-5-5:medium
+  fast_worker: anthropic/claude-sonnet-5-5:medium
 advisor:
   enabled: false
 composer:
