@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import re
 from threading import current_thread
 
 from . import state
@@ -508,6 +509,22 @@ def observe_snapshot(c, slot):
     key = state.slot_key(slot)
     with state.open_regular_read(Path(c['_state']) / (key + '.jsonl')) as file:
         return _scan(file, key)[0]
+
+
+def _removed_lane_snapshots(c, configured_keys):
+    """Read retained journals of removed slots under their original leases."""
+    root = Path(c['_state'])
+    configured = set(configured_keys)
+    for path in root.iterdir():
+        if not re.fullmatch(r'slot-[0-9a-f]{64}\.jsonl', path.name) or path.stem in configured:
+            continue
+        try:
+            with state.existing_read_lease(root, path.stem):
+                with os.fdopen(state.open_private_regular(path, os.O_RDONLY), 'rb') as file:
+                    snapshot = _scan(file, path.stem)[0]
+        except (OSError, ValueError) as exc:
+            raise LaneLogError(f'launch withheld: cannot read PARK evidence from {path.name}: {exc}') from exc
+        yield snapshot
 
 
 class _LockedLog:

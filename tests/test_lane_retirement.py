@@ -1174,6 +1174,21 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(lanelog.read_snapshot(self.c, other).phase, 'FREE')
         with self.assertRaisesRegex(ValueError, 'another lane accepted TASK-1'):
             launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_parked=True)
+        self.c['builder']['slots'] = [self.slot]
+        with self.assertRaisesRegex(ValueError, 'another lane accepted TASK-1'):
+            launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_parked=True)
+
+    def test_unreadable_removed_lane_journal_withholds_park_resume(self):
+        self.record_park(branch='task', head='a' * 40)
+        self.retire(pr=None)
+        self.assert_successor_rejects_other_slots()
+        other = self.c['builder']['slots'][0]
+        self.record_successor(other, 'TASK-2', 'task-2')
+        self.c['builder']['slots'] = [self.slot]
+        journal = Path(self.c['_state']) / (state.slot_key(other) + '.jsonl')
+        journal.write_bytes(b'not a lane record\n')
+        with self.assertRaisesRegex(ValueError, journal.name):
+            launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_parked=True)
 
     def test_cli_resumes_parked_branch_after_two_successors(self):
         self.enterContext(patch.object(launcher, 'require_descriptor_exec'))
@@ -1316,6 +1331,16 @@ class LaneRetirementTests(unittest.TestCase):
             git('bisect', 'start')
             refuses_without_switch('Git operation in progress')
             git('bisect', 'reset')
+            hook = Path(self.slot) / '.git/hooks/post-checkout'
+            hook.write_text("#!/bin/sh\nprintf '%s\\n' 'Hook edit' > rules.md\n")
+            hook.chmod(0o700)
+            invoke(*resume, error='uncommitted tracked work')
+            self.assertEqual(rules.read_text(), 'Hook edit\n')
+            self.assertEqual(self.journal.read_bytes(), seed)
+            native.assert_not_called()
+            hook.unlink()
+            rules.write_text('Parked rules\n')
+            git('switch', '-q', 'task-3')
             kept = Path(self.slot) / 'keep'
             kept.write_text('Keep me\n')
             newly_visible = Path(self.slot) / 'visible-after-switch'
@@ -1328,7 +1353,7 @@ class LaneRetirementTests(unittest.TestCase):
             self.assertEqual(newly_visible.read_text(), 'Private data\n')
             self.assertEqual(candidate.read_text(), 'Parked work\n')
             self.assertEqual(rules.read_text(), 'Parked rules\n')
-            prompt, = Path(self.slot).glob('prompt-*.txt')
+            prompt = Path(self.slot) / f'prompt-{receipt["id"]}.txt'
             notice = next(line for line in prompt.read_text().splitlines()
                           if line.startswith('Pre-existing untracked files'))
             self.assertIn('"keep"', notice)

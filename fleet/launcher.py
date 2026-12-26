@@ -1,6 +1,7 @@
 """Explicit guarded fresh launches; reuse only a terminal at a verified shell prompt."""
 from contextlib import contextmanager, nullcontext, ExitStack
 from collections import deque
+from itertools import chain
 from pathlib import Path
 import json
 import os
@@ -856,8 +857,15 @@ def _lane_admission(c, ref, requested, *, selected=None, writer=None, resume_par
             else:
                 with lanelog.locked(c, path, existing=True) as other:
                     folds[path] = _imported_lane(c, other, path)
-        except FileNotFoundError:
-            raise ValueError(f'launch withheld: slot {path} has no complete lane import') from None
+        except state.SlotBusy:
+            raise
+        except (OSError, ValueError) as exc:
+            if resume_parked:
+                journal = state.slot_key(path) + '.jsonl'
+                raise ValueError(f'launch withheld: cannot read PARK evidence from {journal}: {exc}') from exc
+            if isinstance(exc, FileNotFoundError):
+                raise ValueError(f'launch withheld: slot {path} has no complete lane import') from None
+            raise
     if requested is not None and folds[requested].phase != 'FREE':
         raise ValueError(f'launch withheld: slot {requested} is {folds[requested].phase}')
     if any(f.phase in ('LEGACY_UNRESOLVED', 'LEGACY_INPUT_PENDING', 'DISPATCHING', 'RETIRING')
@@ -872,8 +880,9 @@ def _lane_admission(c, ref, requested, *, selected=None, writer=None, resume_par
                 or not completion.get('branch')):
             raise ValueError('launch withheld: --resume-parked requires a completed PARK retirement '
                              'for this ref in the requested slot')
-        if any(other.last_acceptance_by_ref.get(ref, float('-inf')) >= released_at
-               for path, other in folds.items() if path != requested):
+        other_lanes = chain((other for other in folds.values() if other.slot != lane.slot),
+                            lanelog._removed_lane_snapshots(c, (fold.slot for fold in folds.values())))
+        if any(other.last_acceptance_by_ref.get(ref, float('-inf')) >= released_at for other in other_lanes):
             raise ValueError(f'launch withheld: another lane accepted {ref} after its PARK retirement')
         if not completion.get('parked_head') and completion != lane.released_completion:
             raise ValueError('launch withheld: the lane was reused after PARK without a recorded Fleet head '

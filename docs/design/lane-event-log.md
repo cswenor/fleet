@@ -509,13 +509,17 @@ Investigation, attestation and PARK do not qualify. For a completed PARK,
 Main can instead use
 `launch REF --slot SLOT --resume-parked` on the exact retired Pad item and slot.
 Only acceptance of the same ref consumes that slot's PARK proof. A later
-acceptance in another lane or a current assignment blocks resume. Fleet
-refuses configured launch hooks and in-progress Git operations. It can switch
-to the existing local branch at the recorded PARK head if tracked files are
-clean, the branch is not checked out elsewhere and no ignored or untracked
-path would be overwritten. Fleet never resets a branch. Without a recorded
-head (older or cross-repo PARK), the branch must already be checked out and no
-successor may have been accepted in that slot.
+acceptance in another lane or a current assignment blocks resume. The
+acceptance check includes retained journals from removed lanes; an
+unreadable journal blocks resume. Fleet refuses configured launch hooks and
+in-progress Git operations. It can switch to the existing local branch at
+the recorded PARK head if tracked files are clean, the branch is not checked
+out elsewhere and Fleet's Git operations would not overwrite ignored or
+untracked paths. The project's Git `post-checkout` hook runs as on other
+Fleet checkouts; the project owns its effects. Fleet rechecks tracked
+cleanliness and the exact head before dispatch. Fleet never resets a branch.
+Without a recorded head (older or cross-repo PARK), the branch must already
+be checked out and no successor may have been accepted in that slot.
 If launch refuses
 before input, correct the refusal and use `launch` again; after a dispatch
 intent use reconcile, not replay. No `restart` wrapper or live flip.
