@@ -525,7 +525,7 @@ to a recorded attempt.
 | Before one `/exit` | `RETIRING` with exact exit intent | Do not resend; reconcile must settle it |
 | `/exit`: correlated input receipt, clean native terminal exit and exact OMP gone | `SETTLED` | No repeat input; closure observation still required |
 | `/exit`: same pane witnessed disconnected and worktree empty | `FREE` | Main may separately invoke ordinary create-only `launch`; no automatic launch |
-| [Lease-cutoff pane close](#disposable-builder-with-a-cut-off-session-log): exact OMP gone on the same boot, exact pane absent from a complete local roster | `SETTLED`; `FREE` once the worktree is empty | Reconcile without repeating the close; there is no disconnected pane to wait for |
+| [Lease-cutoff pane close](#disposable-builder-with-a-cut-off-session-log): exact OMP gone on the same boot and the exact pane absent from a complete local roster with no other pane in the lane | `SETTLED`; `FREE` after a second vacancy check | Reconcile without repeating the close; another shell at settlement keeps the lane `RETIRING` |
 | Successor launch admission overlaps a slot sequence change | Current fold, unchanged by the stale launch | Recheck the slot and invoke a new launch only if authorized |
 
 For `/exit`, the stock send reply names the pane handle and process incarnation, not an
@@ -623,18 +623,21 @@ For a known PR number, `fleet.lane_completion.select_merge` reads the PR in the
 configured GitHub repository. Its base and source repository IDs must match the
 accepted `STARTED` launch's repository ID; the source name and branch must also
 match. Repository names are case-insensitive; branch names are not. Older
-reservations without the repository ID cannot supply merge proof. The PR's merge
-time and the committer time from the GitHub Git commit object for its exact final
-head must each be at least 60 seconds after accepted dispatch. The squash/merge
+reservations without the repository ID cannot supply merge proof. The PR must
+merge at least 60 seconds after launch acceptance. The committer time from the
+GitHub Git commit object for its exact final head must meet the same margin,
+except for the exact ordinary PARK head recorded by this `--resume-parked`
+launch. The exception does not apply to external merges. The squash/merge
 commit and author date are not evidence.
-An unchanged inherited head does not qualify just because it merges during the
-launch. A new or rebased head can qualify. This attributes work by time under
+Otherwise an inherited head does not qualify just because it merges during the
+launch; a new or rebased head can qualify. This attributes work by time under
 the documented honest-clock contract: the committing host must also stay
 synchronized, and operators must not override committer timestamps or let
 another operator write the task branch during the attempt. The host NTP check
 does not verify those prerequisites. Launch takes the repository ID from existing
-admission metadata and refuses if it changes during branch preparation. It adds
-no GitHub request or starting-head capture for this proof. Use a project hosted
+admission metadata and refuses if it changes during branch preparation. The
+PARK exception compares local HEAD with the journaled PARK head without an
+extra GitHub request. Use a project hosted
 on public GitHub.com for both launch and completion. Both selector reads target
 `https://api.github.com` explicitly; GitHub Enterprise Server and restored or
 cloned same-name instances are non-goals. The selector does not discover PRs,
