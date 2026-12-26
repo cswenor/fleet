@@ -141,6 +141,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-690:** Main can [resume an ordinary PARK in its original slot](design/lane-event-log.md#disposable-log-mode-retire-and-launch)
+after unrelated tasks used it, without moving the parked branch tip. A later
+acceptance of the ref in another lane blocks resume. No rollout implied.
+
 **TASK-689:** An [unchanged candidate resumed from PARK](../.omp/skills/fleet/references/quota-and-park.md#disposable-log-mode-park)
 can qualify for ordinary merge completion after the usual post-launch merge
 margin. Cross-repo PARK and external merge attribution are unchanged.

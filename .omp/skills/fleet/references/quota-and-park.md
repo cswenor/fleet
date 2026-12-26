@@ -49,12 +49,13 @@ A completed `PARKED` fold remains occupied until Main retires the idle lane:
 `fleet --config CONFIG retire --slot SLOT --launch EXACT_ID` (no `--pr`).
 After `FREE`, Main can separately launch a different eligible ref or run
 `fleet --config CONFIG launch REF --slot SLOT --resume-parked` for the exact
-parked Pad item in that slot. Resume requires the recorded Fleet branch already
-checked out and neither `before_launch` nor `after_launch` configured. It starts
-a fresh session under normal admission. A finished candidate parked in the
-launch repository can merge unchanged after resume and qualify for ordinary PR
-completion once the merge is at least 60 seconds after launch acceptance.
-Once a different ref is accepted, the former ref returns to ordinary admission.
+parked Pad item in that slot, even after other tasks used it. Resume requires
+normal admission and no launch hooks. Fleet switches only to the existing
+branch at its recorded PARK head, without overwriting local files. Older
+receipts without a head and cross-repo PARKs still require the original
+checkout and no intervening accepted launch. An assigned ref or a later
+acceptance in another lane blocks resume. A candidate can merge unchanged and
+qualify for ordinary PR completion at least 60 seconds after resume acceptance.
 Do not use legacy restart or reconcile, log-mode ready, or log-mode needs-next
 to release it.
 

@@ -293,12 +293,12 @@ def _check_task_checkout(slot, head, target):
                              f'{os.fsdecode(conflict)!r}; move conflicting paths aside and retry')
 
 
-def _check_next_piece_worktree(slot, destination, *, check_collisions):
+def _check_next_piece_worktree(slot, destination, *, check_collisions, env=None):
     reason = "next-piece branch preparation doesn't support submodules; reconcile manually"
     tracked = set()
     for tree in ('HEAD', destination):
         args = ['-r', '-t'] if check_collisions and tree != 'HEAD' else ['-r']
-        entries = run(['git', 'ls-tree', *args, '-z', tree], slot, text=False)
+        entries = run(['git', 'ls-tree', *args, '-z', tree], slot, text=False, env=env)
         if re.search(rb'(?:^|\x00)160000 ', entries):
             raise ValueError(reason)
         if check_collisions and tree == 'HEAD':
@@ -574,7 +574,7 @@ def _check_prepared_ordinary_checkout(slot, branch, *, keep_uncommitted):
 
 
 def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False,
-                    next_piece_branch=None, next_piece_candidates=(), resume_branch=None,
+                    next_piece_branch=None, next_piece_candidates=(), resume_park=None,
                     merged_piece=None, abandoned=None):
     """Return branch, inventory (selected proof on dry run), next-piece repo ID, and verified base."""
     env = _ordinary_git_env()
@@ -603,7 +603,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
                              'ordinary launch cannot adopt published work')
         return main
 
-    if merged_piece is not None:
+    if merged_piece is not None or resume_park is not None:
         # A clean index and pinned HEAD can coexist with an unfinished operation.
         for marker in ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge',
                        'rebase-apply', 'BISECT_LOG', 'sequencer'):
@@ -664,11 +664,37 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
                                    retired_pr_head=None if external else merged_piece['head_sha'],
                                    external_piece=external)
         return branch, _untracked(slot, env=env), proof['main_repo_id'], base
-    if resume_branch is not None and current != resume_branch:
-        raise ValueError(f'launch withheld: PARK resume requires checked-out branch {resume_branch}; '
-                         f'found {current}. Switch the lane back to {resume_branch} and retry')
-    if abandoned is None and (
-            resume_branch is not None or same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower())):
+    if resume_park is not None:
+        branch, head = resume_park['branch'], resume_park.get('parked_head')
+        switching = current != branch
+        _check_branch_git_context(slot, env, switching=switching)
+        _require_ordinary_clean_tracked(slot, env)
+        if switching:
+            if not head:
+                raise ValueError(f'launch withheld: PARK has no recorded Fleet head; Main must verify the '
+                                 f'parked checkout {branch} and restore it manually before retrying')
+            local = 'refs/heads/' + branch
+            records = git('for-each-ref', '--format=%(refname)%00%(objectname)%00%(worktreepath)', local)
+            name, _, data = records.partition('\0')
+            if name != local:
+                raise ValueError(f'launch withheld: PARK branch {branch} does not exist locally')
+            tip, _, owner = data.removesuffix('\n').partition('\0')
+            if owner and Path(owner).resolve() != Path(slot).resolve():
+                raise ValueError(f'launch withheld: PARK branch {branch} is checked out in another worktree')
+        else:
+            tip = git('rev-parse', 'HEAD').strip() if head else None
+        if head and tip != head:
+            raise ValueError(f'launch withheld: PARK branch {branch} does not match recorded head {head}')
+        if switching:
+            _check_next_piece_worktree(slot, head, check_collisions=True, env=env)
+            git('read-tree', '--no-recurse-submodules', '--dry-run', '-m', '-u', 'HEAD', head)
+        if (switching or dry_run) and c.get('builder', {}).get('rules_file'):
+            _rules_after_checkout(c, slot, head or 'HEAD', env=env)
+        inventory = None if dry_run else _untracked(slot, env=env)
+        if switching and not dry_run:
+            git('switch', '--no-guess', '--no-recurse-submodules', '--no-overwrite-ignore', branch)
+        return branch, inventory, None, None
+    if abandoned is None and (same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower())):
         _check_branch_git_context(slot, env, switching=False)
         if same_ref:
             from .parking import completion
@@ -678,7 +704,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
                                  f'found {current}. Switch the lane back to {expected} and retry')
         _require_ordinary_clean_tracked(slot, env, keep_uncommitted=keep_uncommitted)
         origin_main = None
-        if logged and resume_branch is None:
+        if logged:
             _check_launch_origin(c, slot, purpose='ordinary launch', env=env)
             merged = merged_prs(current)
             origin_main = check_origin_heads(current, merged)
@@ -818,11 +844,18 @@ def _lane_admission(c, ref, requested, *, selected=None, writer=None, resume_par
     if ref is not None and any(f.ref == ref and f.phase != 'FREE' for f in folds.values()):
         raise ValueError(f'launch withheld: {ref} already assigned in the lane log')
     if resume_parked:
-        completion = folds[requested].released_completion or {}
-        if (completion.get('kind') != 'park' or completion.get('finished_ref') != ref
-                or not completion.get('resume_note') or not completion.get('branch')):
+        lane = folds[requested]
+        completion, released_at = lane.park_releases.get(ref, ({}, 0))
+        if (completion.get('finished_ref') != ref or not completion.get('resume_note')
+                or not completion.get('branch')):
             raise ValueError('launch withheld: --resume-parked requires a completed PARK retirement '
                              'for this ref in the requested slot')
+        if any(other.last_acceptance_by_ref.get(ref, float('-inf')) >= released_at
+               for path, other in folds.items() if path != requested):
+            raise ValueError(f'launch withheld: another lane accepted {ref} after its PARK retirement')
+        if not completion.get('parked_head') and completion != lane.released_completion:
+            raise ValueError('launch withheld: the lane was reused after PARK without a recorded Fleet head '
+                             '(older or cross-repo PARK); Main must verify the original checkout and reconcile')
     if continue_merged:
         retired = folds[requested]
         if (retired.released_merge_attempt is None
@@ -832,10 +865,17 @@ def _lane_admission(c, ref, requested, *, selected=None, writer=None, resume_par
     if ref is not None and any((lane.released_completion or {}).get('finished_ref') == ref
                                for path, lane in folds.items()
                                if not ((resume_parked or continue_merged) and path == requested)):
-        raise ValueError('launch withheld: select a different task after log-mode retirement')
+        hint = '' if resume_parked or continue_merged else _park_resume_hint(folds, ref)
+        raise ValueError('launch withheld: select a different task after log-mode retirement' + hint)
     if sum(f.phase != 'FREE' for f in folds.values()) >= c['builder']['max']:
         raise ValueError('launch withheld: builder cap reached in the lane log')
     return folds
+
+
+def _park_resume_hint(folds, ref):
+    if any(ref in lane.park_releases for lane in folds.values()):
+        return '; for recorded PARK work, use --slot SLOT --resume-parked in the original slot'
+    return ''
 
 
 _LANE_ADMISSION_WAIT = 15
@@ -1078,9 +1118,10 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
         _veto_unowned_panes(inventory, folds)
         _require_fresh_dispatch_quota(c, quota_snapshot)
         if resume_parked and prepared_head is not None:
-            park = folds[path].released_completion
-            if (park.get('parked_head') == prepared_head and park.get('repo_id') == repo_id
-                    and park['branch'] == w['branch']):
+            park, _ = folds[path].park_releases[ref]
+            if park.get('parked_head') and park['parked_head'] != prepared_head:
+                raise ValueError('launch withheld: prepared checkout no longer matches the recorded PARK head')
+            if park.get('parked_head') and park.get('repo_id') == repo_id:
                 request['resumed_park'] = {'launch_id': park['launch_id'], 'head': prepared_head}
         reserved = log.append('reserve', {'launch_id': nonce, 'ref': ref, 'session_id': session_id,
                                           'request': request}, expected_seq=folds[path].seq)
@@ -1152,7 +1193,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False,
             folds = _initial_lane_admission(c, ref, slot, resume_parked=resume_parked,
                                             continue_merged=continue_merged)
             if resume_parked:
-                park = folds[slot].released_completion
+                park, _ = folds[slot].park_releases[ref]
             if continue_merged:
                 merged = folds[slot].released_completion
         c = resolve_model(c, ref, model=model, thinking=thinking)
@@ -1258,9 +1299,14 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False,
         abandoned = (folds[w['path']].evidence or {}).get('abandoned_unpublished') if logged else None
         if abandoned and (abandoned['ref'] != ref or abandoned['repo_id'] != repo_id):
             abandoned = None
-        branch, (untracked_files, untracked_count), piece_repo_id, base_head = _prepare_branch(
-            c, ref, item, w['path'], keep_uncommitted=_keep_uncommitted,
-            resume_branch=park['branch'] if park is not None else None, merged_piece=merged, abandoned=abandoned)
+        try:
+            branch, (untracked_files, untracked_count), piece_repo_id, base_head = _prepare_branch(
+                c, ref, item, w['path'], keep_uncommitted=_keep_uncommitted,
+                resume_park=park, merged_piece=merged, abandoned=abandoned)
+        except ValueError as exc:
+            if logged and not (resume_parked or continue_merged) and (hint := _park_resume_hint(folds, ref)):
+                raise ValueError(str(exc) + hint) from exc
+            raise
         if park is not None and park.get('repo_id') == repo_id:
             base_head = park.get('base_head')  # A resumed task tip can contain prior WIP.
         tracked_files = _tracked(w['path']) if _keep_uncommitted else []

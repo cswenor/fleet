@@ -507,11 +507,15 @@ the prepared branch only at its pinned base. Finish or abort any in-progress
 Git operation before launching, even when no checkout switch is needed.
 Investigation, attestation and PARK do not qualify. For a completed PARK,
 Main can instead use
-`launch REF --slot SLOT --resume-parked` on the exact retired Pad item and slot,
-with the recorded Fleet branch already checked out. Fleet refuses if
-`before_launch` or `after_launch` is configured; it does not skip those hooks.
-No checkout switch or reset occurs. An accepted successor consumes the release
-proof; a canceled reservation or a proved unapplied dispatch does not.
+`launch REF --slot SLOT --resume-parked` on the exact retired Pad item and slot.
+Only acceptance of the same ref consumes that slot's PARK proof. A later
+acceptance in another lane or a current assignment blocks resume. Fleet
+refuses configured launch hooks and in-progress Git operations. It can switch
+to the existing local branch at the recorded PARK head if tracked files are
+clean, the branch is not checked out elsewhere and no ignored or untracked
+path would be overwritten. Fleet never resets a branch. Without a recorded
+head (older or cross-repo PARK), the branch must already be checked out and no
+successor may have been accepted in that slot.
 If launch refuses
 before input, correct the refusal and use `launch` again; after a dispatch
 intent use reconcile, not replay. No `restart` wrapper or live flip.
