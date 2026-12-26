@@ -512,6 +512,7 @@ with the recorded Fleet branch already checked out. Fleet refuses if
 `before_launch` or `after_launch` is configured; it does not skip those hooks.
 No checkout switch or reset occurs. An accepted successor consumes the release
 proof; a canceled reservation or a proved unapplied dispatch does not.
+Once the lane is reused, follow the [manual PARK recovery procedure](../../.omp/skills/fleet/references/quota-and-park.md#after-the-lane-was-reused) instead of `--resume-parked`.
 If launch refuses
 before input, correct the refusal and use `launch` again; after a dispatch
 intent use reconcile, not replay. No `restart` wrapper or live flip.

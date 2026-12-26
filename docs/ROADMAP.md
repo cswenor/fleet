@@ -141,6 +141,8 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-690:** Automatic PARK resume after lane reuse was tried and rejected on 2026-12-26 because lanes have no common order of events; follow the [documented manual procedure](../.omp/skills/fleet/references/quota-and-park.md#after-the-lane-was-reused).
+
 **TASK-689:** An [unchanged candidate resumed from PARK](../.omp/skills/fleet/references/quota-and-park.md#disposable-log-mode-park)
 can qualify for ordinary merge completion after the usual post-launch merge
 margin. Cross-repo PARK and external merge attribution are unchanged.

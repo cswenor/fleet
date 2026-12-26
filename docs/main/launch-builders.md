@@ -116,7 +116,7 @@ for ordinary PR completion. In log mode, the merge must be at least 60 seconds
 after launch acceptance. The final head's committer timestamp must meet that
 margin too, except for the exact head recorded by `--resume-parked`. Do not
 amend that tested head to satisfy the timestamp check.
-If a disposable log-mode PR must merge from a different branch, plan
+If a disposable log-mode PR [must merge from a different branch](../../.omp/skills/fleet/references/quota-and-park.md#after-the-lane-was-reused), plan
 [Main-attested retirement](../design/lane-event-log.md#disposable-log-mode-retire-and-launch)
 before switching; ordinary `ready --pr` and `needs-next --pr` cannot report
 that merge. If attestation is unavailable, stop and resolve the checkout with
