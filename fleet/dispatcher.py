@@ -340,7 +340,8 @@ def _proposal_tasks(c):
     for item in tasks:
         ref, f = item['ref'], fields(item)
         plan, reasons = _task_eligibility(c, item, statuses, cache=ancestors)
-        reasons.extend(dependencies(c, ref, statuses))
+        if not reasons:
+            reasons.extend(dependencies(c, ref, statuses))
         if not reasons and c.get('lane_log') == 'log':
             plans[ref] = plan
         rows.append({'ref': ref, 'title': item['title'], 'priority': f.get('priority'),
