@@ -1,11 +1,10 @@
 """Per-slot lifecycle log. Native actions and proof checks belong to callers."""
 from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
-import re
 from threading import current_thread
 
 from . import state
@@ -36,8 +35,6 @@ class Snapshot:
     park: dict | None = None
     released_completion: dict | None = None
     released_merge_attempt: tuple[str, int, str, str, str] | None = None
-    park_releases: dict[str, dict] = field(default_factory=dict)
-    accepted_refs: set[str] = field(default_factory=set)
     retirement_started_seq: int | None = None
     last_event: str | None = None
     origin: str | None = None
@@ -242,8 +239,6 @@ def _validate_import_resolution(current, evidence, slot):
 
 
 def _apply(current, event):
-    # The scan owns these history maps until it returns the final snapshot.
-    # Append also folds a private snapshot, so updates need no per-event copy.
     if not isinstance(event, dict) or event.keys() != {'slot', 'seq', 'timestamp', 'type', 'payload'}:
         raise LaneLogError('invalid event fields')
     slot = event['slot']
@@ -390,7 +385,6 @@ def _apply(current, event):
             if 'base_head' in current.request:
                 released_completion.update(base_head=current.request['base_head'],
                                            repo_id=current.request['repo_id'])
-            current.park_releases[current.ref] = released_completion
         if (released_completion and released_completion.get('kind') == 'merge'
                 and 'attestation' not in released_completion
                 and current.evidence['proof'].get('source') in
@@ -406,15 +400,13 @@ def _apply(current, event):
         return Snapshot(seq, slot=slot,
                         evidence=current.evidence if kind == 'release' else payload.get('evidence'),
                         shell=payload.get('shell'), park=park, released_completion=released_completion,
-                        released_merge_attempt=released_merge_attempt, park_releases=current.park_releases,
-                        accepted_refs=current.accepted_refs,
+                        released_merge_attempt=released_merge_attempt,
                         last_event=kind, last_event_at=event_at, origin=origin,
                         cutover_pad_workspace=cutover_pad_workspace)
 
     if kind == 'reserve':
         return Snapshot(seq, slot=slot, phase=destination, park=park, released_completion=released_completion,
-                        released_merge_attempt=released_merge_attempt, park_releases=current.park_releases,
-                        accepted_refs=current.accepted_refs,
+                        released_merge_attempt=released_merge_attempt,
                         last_event=kind, last_event_at=event_at, origin=origin,
                         cutover_pad_workspace=cutover_pad_workspace, **payload)
     changes = {key: value for key, value in payload.items()
@@ -439,10 +431,6 @@ def _apply(current, event):
                 raise LaneLogError('recovered create requires intent <= UTC startup <= recovery append')
             accepted_at = startup.timestamp()
         changes['accepted_at'] = accepted_at
-        current.park_releases.pop(current.ref, None)
-        current.accepted_refs.add(current.ref)
-    if kind in ('reconcile_legacy_accepted', 'reconcile_legacy_parked'):
-        current.accepted_refs.add(payload['ref'])
     if 'proof' in payload:
         changes['reason'] = None
     if destination == 'RETIRING':
@@ -509,22 +497,6 @@ def observe_snapshot(c, slot):
     key = state.slot_key(slot)
     with state.open_regular_read(Path(c['_state']) / (key + '.jsonl')) as file:
         return _scan(file, key)[0]
-
-
-def _removed_lane_snapshots(c, configured_keys):
-    """Read retained journals of removed slots under their original leases."""
-    root = Path(c['_state'])
-    configured = set(configured_keys)
-    for path in root.iterdir():
-        if not re.fullmatch(r'slot-[0-9a-f]{64}\.jsonl', path.name) or path.stem in configured:
-            continue
-        try:
-            with state.existing_read_lease(root, path.stem):
-                with os.fdopen(state.open_private_regular(path, os.O_RDONLY), 'rb') as file:
-                    snapshot = _scan(file, path.stem)[0]
-        except (OSError, ValueError) as exc:
-            raise LaneLogError(f'launch withheld: cannot read PARK evidence from {path.name}: {exc}') from exc
-        yield snapshot
 
 
 class _LockedLog:

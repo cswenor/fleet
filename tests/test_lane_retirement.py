@@ -1002,7 +1002,7 @@ class LaneRetirementTests(unittest.TestCase):
                 self.retire()
         self.assertEqual((self.fold().phase, self.actions), ('RETIRING', [('close',)]))
 
-    def add_other_lane(self):
+    def assert_successor_rejects_other_slots(self):
         other = str(Path(self.slot) / 'other')
         Path(other).mkdir()
         with lanelog.locked(self.c, other) as log:
@@ -1010,10 +1010,6 @@ class LaneRetirementTests(unittest.TestCase):
                        'evidence': {'disposition': 'NO-LEGACY-OCCUPANCY',
                                     'proof': {'source': 'fixture'}}}, expected_seq=0)
         self.c['builder'].update(slots=[other, self.slot], max=2)
-        return other
-
-    def assert_successor_rejects_other_slots(self):
-        other = self.add_other_lane()
         for selected in (self.slot, other, None):
             with (self.subTest(slot=selected), patch.object(launcher, 'require_descriptor_exec'),
                   patch.object(launcher, 'resolve_model') as model):
@@ -1094,14 +1090,6 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.retire(pr=None)['phase'], 'FREE')
         self.assertNotIn('parked_head', self.fold().released_completion)
 
-    def test_cross_repo_park_cannot_resume_after_another_launch_in_its_slot(self):
-        self.record_park(branch='task', head='a' * 40, repo_checkout={'head': 'b' * 40})
-        self.retire(pr=None)
-        self.c['builder']['max'] = 1
-        self.record_successor(self.slot, 'TASK-2', 'task-2')
-        with self.assertRaisesRegex(ValueError, 'lane was reused after PARK.*cross-repo PARK'):
-            launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_parked=True)
-
     def test_park_retirement_fences_old_ref_until_replacement_is_accepted(self):
         self.record_park()
         with self.assertRaisesRegex(ValueError, 'does not accept --pr'):
@@ -1140,96 +1128,25 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual((launched.phase, launched.ref, launched.terminal), ('STARTED', 'TASK-2', 'new-pane'))
         launcher._lane_admission(self.c, 'TASK-1', self.c['builder']['slots'][0])
 
-    def record_successor(self, slot, ref, branch):
-        """Append historical native events for a successor with no publication."""
-        with lanelog.locked(self.c, slot, existing=True) as log:
-            lane = log.snapshot()
-
-            def record(kind, **payload):
-                nonlocal lane
-                lane = log.append(kind, payload, expected_seq=lane.seq)
-
-            session = f'session-{lane.seq}'
-            launch_id = f'launch-{lane.seq}'
-            record('reserve', ref=ref, session_id=session, launch_id=launch_id,
-                   request={'journal_dir': self.slot, 'branch': branch, 'worktree': slot,
-                            'argv': ['/bin/omp', '--session-id', session], 'authority': {'executable': '/bin/omp'}})
-            record('dispatch_intent', launch_id=launch_id,
-                   intent={'mode': 'create', 'slot': lane.slot, 'session_id': session, 'worktree': slot})
-            record('dispatch_accepted', **lanelog._native_launch_acceptance(lane, {'terminal': {
-                'handle': 'successor-pane', 'incarnationId': 'successor-inc', 'worktreeId': slot,
-            }}))
-            exact = {'session_id': session, 'terminal': lane.terminal, 'incarnation': lane.incarnation}
-            record('settled_outcome', **lanelog._launch_observation(lane),
-                   evidence={**exact, 'disposition': 'EXITED', 'proof': {'source': 'fixture'}})
-            record('release', launch_id=launch_id,
-                   shell={**exact, 'observed_slot': lane.slot, 'observed_seq': lane.seq,
-                          'state': 'WITNESSED-CLOSED', 'proof': {'source': 'fixture'}})
-
-    def test_other_lane_acceptance_fences_park_even_after_other_lane_is_reused(self):
-        self.record_park(branch='task', head='a' * 40)
-        self.retire(pr=None)
-        self.assert_successor_rejects_other_slots()
-        other = self.c['builder']['slots'][0]
-        self.record_successor(self.slot, 'TASK-2', 'task-2')
-        self.record_successor(other, 'TASK-1', 'task-1')
-        self.record_successor(other, 'TASK-3', 'task-3')
-        self.assertEqual(lanelog.read_snapshot(self.c, other).phase, 'FREE')
-        with self.assertRaisesRegex(ValueError, 'another lane accepted TASK-1'):
-            launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_parked=True)
-        self.c['builder']['slots'] = [self.slot]
-        with self.assertRaisesRegex(ValueError, 'another lane accepted TASK-1'):
-            launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_parked=True)
-
-    def test_reused_park_refuses_older_acceptance_without_changing_latest_park(self):
-        other = self.add_other_lane()
-        self.record_successor(other, 'TASK-1', 'task-1')
-        bindings = self.fold().request
-        self.journal.unlink()
-        self.start(bindings)
-        self.record_park(branch='task', head='a' * 40)
-        self.retire(pr=None)
-        launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_parked=True)
-        self.record_successor(self.slot, 'TASK-2', 'task-2')
-        with self.assertRaisesRegex(ValueError, 'another lane accepted TASK-1'):
-            launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_parked=True)
-
-    def test_unreadable_removed_lane_journal_withholds_park_resume(self):
-        self.record_park(branch='task', head='a' * 40)
-        self.retire(pr=None)
-        self.assert_successor_rejects_other_slots()
-        other = self.c['builder']['slots'][0]
-        self.record_successor(other, 'TASK-2', 'task-2')
-        self.c['builder']['slots'] = [self.slot]
-        journal = Path(self.c['_state']) / (state.slot_key(other) + '.jsonl')
-        journal.write_bytes(b'not a lane record\n')
-        launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_parked=True)
-        self.record_successor(self.slot, 'TASK-3', 'task-3')
-        with self.assertRaisesRegex(ValueError, journal.name):
-            launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_parked=True)
-
-    def test_cli_resumes_parked_branch_after_two_successors(self):
+    def test_cli_same_ref_park_resume_only_on_retired_fleet_branch(self):
         self.enterContext(patch.object(launcher, 'require_descriptor_exec'))
 
         def git(*args):
             return run(['git', *args], self.slot).strip()
 
-        git('init', '-q', '-b', 'task-1')
+        git('init', '-q', '-b', 'task')
         rules = Path(self.slot) / 'rules.md'
         rules.write_text('Project rules\n')
         git('add', rules.name)
         commit = ('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm')
         git(*commit, 'Launch base')
         base = git('rev-parse', 'HEAD')
-        candidate = Path(self.slot) / 'candidate'
-        candidate.write_text('Parked work\n')
-        git('add', candidate.name)
-        git(*commit, 'Parked work')
+        git(*commit, 'Parked work', '--allow-empty')
         parked_head = git('rev-parse', 'HEAD')
-        bindings = {**self.fold().request, 'branch': 'task-1', 'base_head': base}
+        bindings = {**self.fold().request, 'base_head': base}
         self.journal.unlink()
         self.start(bindings)
-        self.record_park(branch='task-1', head=parked_head)
+        self.record_park(branch='task', head=parked_head)
         self.c['builder'].update(max=2, rules_file=rules.name, footer='', model='test/model',
                                  resolved_model='test/model', thinking='medium')
         self.c.update(hooks={}, orca='/orca',
@@ -1284,6 +1201,9 @@ class LaneRetirementTests(unittest.TestCase):
               patch.object(launcher, '_observe_startup', side_effect=lambda accepted, *_: (
                   'started', {**lanelog._launch_observation(accepted), 'proof': {'source': 'journal'}},
               ))):
+            git('switch', '-qc', 'task-1-different')
+            invoke(*resume, error='requires checked-out branch task; found task-1-different')
+            git('switch', '-q', 'task')
             pad_item.side_effect = [item | {'workspace_id': 'different-workspace'}]
             invoke(*resume, error='current Pad workspace and item must match')
             pad_item.side_effect = [item, item | {'id': 'replacement-item'}]
@@ -1292,46 +1212,21 @@ class LaneRetirementTests(unittest.TestCase):
             native.assert_not_called()
             pad_item.side_effect = None
 
-            for ref in ('TASK-2', 'TASK-3'):
-                git('switch', '-qc', ref.lower(), base)
-                git(*commit, ref, '--allow-empty')
-                self.record_successor(self.slot, ref, ref.lower())
-            outgoing = git('rev-parse', 'HEAD')
-            git('switch', '-q', 'task-1')
-            with (patch.object(launcher, '_check_launch_origin'),
-                  patch.object(launcher, '_ordinary_origin_heads', return_value=(base, None)),
-                  patch.object(launcher, 'gh', return_value=[])):
-                invoke('TASK-1', '--slot', self.slot, error='--resume-parked in the original slot')
-            git('switch', '-q', 'task-3')
-            seed = self.journal.read_bytes()
+            git('switch', '-qc', 'scratch')
+            git('branch', '-f', 'task', base)
+            git('switch', '-q', 'task')
+            invoke(*resume)
+            self.assertNotIn('resumed_park', self.fold().request)
 
-            def refuses_without_launch(error, branch, head):
-                invoke(*resume, error=error)
-                self.assertEqual((git('branch', '--show-current'), git('rev-parse', 'HEAD')), (branch, head))
-                self.assertEqual(self.journal.read_bytes(), seed)
-                native.assert_not_called()
-
-            switch = ('switch', '--no-guess', '--no-overwrite-ignore', 'task-1')
-            refuses_without_launch(f'git -C {self.slot} {" ".join(switch)}', 'task-3', outgoing)
-            git('branch', '-f', 'task-1', base)
-            git(*switch)
-            refuses_without_launch('does not match recorded head', 'task-1', base)
-            git('switch', '-q', 'task-3')
-            git('branch', '-f', 'task-1', parked_head)
-            git(*switch)
-            rules.write_text('Dirty rules\n')
-            refuses_without_launch('uncommitted tracked work', 'task-1', parked_head)
-            rules.write_text('Project rules\n')
-            git('bisect', 'start')
-            refuses_without_launch('Git operation in progress', 'task-1', parked_head)
-            git('bisect', 'reset')
+            git('switch', '-q', 'scratch')
+            git('branch', '-f', 'task', parked_head)
+            git('switch', '-q', 'task')
+            self.journal.write_bytes(seed)
             receipt = invoke(*resume)
-            invoke(*resume, error='STARTED')
-            self.assertEqual(candidate.read_text(), 'Parked work\n')
 
-        self.assertEqual((receipt['phase'], receipt['branch']), ('STARTED', 'task-1'))
+        self.assertEqual((receipt['phase'], receipt['branch']), ('STARTED', 'task'))
         self.assertNotEqual(receipt['session_id'], 'uuid')
-        self.assertEqual((git('branch', '--show-current'), git('rev-parse', 'HEAD')), ('task-1', parked_head))
+        self.assertEqual((git('branch', '--show-current'), git('rev-parse', 'HEAD')), ('task', parked_head))
         resumed = self.fold()
         self.assertEqual(resumed.request['base_head'], base)
         self.assertIsNone(resumed.released_completion)
@@ -1352,14 +1247,13 @@ class LaneRetirementTests(unittest.TestCase):
         self.witness['wait']['handle'] = 'new-pane'
         repo = {'id': 9, 'full_name': self.c['repo']}
         pull = {'number': 42, 'merged_at': datetime.fromtimestamp(merged_at, timezone.utc).isoformat(),
-                'head': {'ref': 'task-1', 'repo': repo, 'sha': parked_head}, 'base': {'repo': repo}}
+                'head': {'ref': 'task', 'repo': repo, 'sha': parked_head}, 'base': {'repo': repo}}
         commit_proof = {'sha': parked_head, 'committer': {'date': git('show', '-s', '--format=%cI', parked_head)}}
         self.merge_check.side_effect = lane_completion.select_merge
         with (patch.object(lane_completion, 'run', return_value='yes'),
               patch.object(lane_completion, 'gh', side_effect=[pull, commit_proof])):
             self.assertEqual(lane_retirement.retire(self.c, self.slot, resumed.launch_id, pr=42)['phase'], 'FREE')
         self.assertEqual(self.fold().released_completion['head_sha'], parked_head)
-        invoke(*resume, error='completed PARK retirement')
 
     def test_cli_continues_exact_retired_merge_with_same_ref_ready_on_a_new_branch(self):
         def git(*args):

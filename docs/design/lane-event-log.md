@@ -507,18 +507,12 @@ the prepared branch only at its pinned base. Finish or abort any in-progress
 Git operation before launching, even when no checkout switch is needed.
 Investigation, attestation and PARK do not qualify. For a completed PARK,
 Main can instead use
-`launch REF --slot SLOT --resume-parked` on the exact retired Pad item and slot.
-Only acceptance of the same ref consumes that slot's PARK proof. Normal
-admission and the refusal of configured launch hooks are unchanged.
-If the PARK is not the last retirement, resume requires a recorded PARK
-head, the parked branch checked out at that head, clean tracked files,
-and no Git operation in progress. Fleet never switches branches for PARK
-resume. Main can run
-`git -C SLOT switch --no-guess --no-overwrite-ignore BRANCH` and retry.
-If another retained lane journal ever accepted the ref, including a removed
-lane's journal, there is no automatic recovery; ask Fleet Main. Unreadable
-journals block resume after reuse. The last-retirement path is unchanged,
-including older and cross-repo receipts without a recorded head.
+`launch REF --slot SLOT --resume-parked` on the exact retired Pad item and slot,
+with the recorded Fleet branch already checked out. Fleet refuses if
+`before_launch` or `after_launch` is configured; it does not skip those hooks.
+No checkout switch or reset occurs. An accepted successor consumes the release
+proof; a canceled reservation or a proved unapplied dispatch does not.
+Once the lane is reused, follow the [manual PARK recovery procedure](../../.omp/skills/fleet/references/quota-and-park.md#after-the-lane-was-reused) instead of `--resume-parked`.
 If launch refuses
 before input, correct the refusal and use `launch` again; after a dispatch
 intent use reconcile, not replay. No `restart` wrapper or live flip.

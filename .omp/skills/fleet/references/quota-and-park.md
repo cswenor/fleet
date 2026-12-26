@@ -47,21 +47,40 @@ If delivery is unknown, reconcile native history with Main; never send again.
 Main checks the fold; the native status alone is not proof of completion.
 A completed `PARKED` fold remains occupied until Main retires the idle lane:
 `fleet --config CONFIG retire --slot SLOT --launch EXACT_ID` (no `--pr`).
-After `FREE`, Main can separately launch a different eligible ref or run
-`fleet --config CONFIG launch REF --slot SLOT --resume-parked` for the exact
-parked Pad item in that slot, even after other tasks used it. Resume requires
-normal admission and no Fleet launch hooks. If the lane was reused, the
-parked branch must be checked out at its recorded head, with clean tracked
-files and no Git operation in progress. Fleet does not switch branches.
-Main can run `git -C SLOT switch --no-guess --no-overwrite-ignore BRANCH`
-and retry. If another retained lane journal ever accepted this ref, including
-a lane removed from config, ask Fleet Main; there is no automatic recovery.
-An unreadable journal also blocks resume after reuse. Resuming the last
-retirement is unchanged, including older and cross-repo receipts without a
-recorded head. An unchanged candidate can qualify for ordinary PR completion
-at least 60 seconds after resume acceptance.
-Do not use legacy restart or reconcile, log-mode ready, or log-mode needs-next
-to release it.
+After `FREE`, `fleet --config CONFIG launch REF --slot SLOT --resume-parked`
+works only while that PARK is the lane's last retirement, on the same ref
+and slot with the recorded Fleet branch already checked out. Normal admission
+applies; Fleet refuses configured launch hooks and does not switch or reset
+the checkout. An unchanged recorded candidate can qualify for ordinary PR
+completion at least 60 seconds after resume acceptance. Resume first or keep
+the lane free if a tested candidate is waiting. Do not use legacy restart or
+reconcile, log-mode ready, or log-mode needs-next to release a PARK.
+
+### After the lane was reused
+
+For ordinary Fleet PARK in manual publication mode, an existing parked branch
+with work blocks a normal launch of the original ref. Preserve that branch:
+
+1. Main creates a new Pad item for the remaining work, naming the parked ref,
+   resume note, branch, full head SHA, PR if any, and where to find results.
+   Main launches the new item normally in any free lane.
+2. The builder opens its task thread on the prepared branch before switching.
+   Confirm the local parked branch points to the recorded head, no worktree
+   has it checked out, and tracked files are clean. Run
+   `git switch --no-guess --no-overwrite-ignore BRANCH`. Finish the work there
+   without amending a tested head. If the checks or switch fail, stop and
+   reconcile with Main.
+3. After the merge, the builder runs `thread result` on the new ref with the
+   PR and final head in the body, then ends its turn without `ready` or
+   `needs-next`. The Run-bound Main verifies the attribution and confirmed
+   result message ID, records the evidence on Pad, and uses
+   `retire --slot SLOT --launch ID --attest-pr N --evidence TEXT` for that
+   launch. The PR must be in the recorded repo and have merged after launch
+   acceptance. Main closes both Pad items after retirement.
+
+If the parked branch has no commits of its own and is not on GitHub, Main can
+instead run `git branch -d BRANCH` from a checkout whose HEAD contains it.
+Never use `-D`. Then launch the original ref normally.
 
 ## Historical legacy PARK
 
