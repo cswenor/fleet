@@ -24,7 +24,7 @@ class DispatcherTests(unittest.TestCase):
         self.edges = {}
         self.parents = {'PLAN-1': {'ref': 'PLAN-1', 'fields': {'status': 'active'}}}
         self.pad_patch = patch.object(dispatcher, 'pad', side_effect=self.pad)
-        self.pad_patch.start()
+        self.pad_mock = self.pad_patch.start()
         self.addCleanup(self.pad_patch.stop)
         self.git = patch.object(dispatcher, 'run', return_value='main')
         self.git.start()
@@ -75,7 +75,9 @@ class DispatcherTests(unittest.TestCase):
     def test_dependency_direction_terminal_states_and_unknown(self):
         for status in ('open', 'in-progress', None):
             self.block(status)
-            self.assertEqual(self.propose()['proposal']['ref'], 'TASK-3')
+            result = self.propose()
+            self.assertEqual(result['proposal']['ref'], 'TASK-3')
+            self.assertIn(f'blocked by TASK-9 ({status})', result['tasks'][0]['reasons'])
         for status in ('done', 'cancelled'):
             self.block(status)
             self.assertEqual(self.propose()['proposal']['ref'], 'TASK-2')
@@ -83,7 +85,24 @@ class DispatcherTests(unittest.TestCase):
                                 'target_ref': 'TASK-9', 'source_status': 'open'}]
         self.assertEqual(self.propose()['proposal']['ref'], 'TASK-2')
         self.edges['TASK-2'] = CommandError('unavailable')
-        self.assertEqual(self.propose()['proposal']['ref'], 'TASK-3')
+        result = self.propose()
+        self.assertEqual(result['proposal']['ref'], 'TASK-3')
+        self.assertIn('dependency state unavailable', result['tasks'][0]['reasons'])
+
+    def test_dependencies_are_checked_only_for_tasks_passing_status_and_plan_checks(self):
+        for number, status in enumerate(('done', 'cancelled', 'in-progress'), start=4):
+            task = self.item(f'TASK-{number}', 'critical', '2026-01-01')
+            task['fields']['status'] = status
+            self.tasks.append(task)
+        self.parents['PLAN-2'] = {'ref': 'PLAN-2', 'fields': {'status': 'done'}}
+        self.tasks[0]['parent_ref'] = 'PLAN-2'
+        self.tasks[1].pop('parent_ref')
+
+        result = self.propose()
+
+        self.assertEqual([call.args[3] for call in self.pad_mock.call_args_list
+                          if call.args[1:3] == ('item', 'deps')], ['TASK-2'])
+        self.assertEqual(result['proposal'], {'ref': 'TASK-2', 'slot': self.path})
 
     def test_inactive_plan_nonopen_and_assignment_exclusions(self):
         self.tasks[0]['fields']['status'] = 'in-progress'

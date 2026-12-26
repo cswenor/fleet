@@ -134,6 +134,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-686:** `fleet next` looks up dependencies only for tasks with an eligible
+status and active plan ancestry. Proposal ranking and candidate exclusions
+are unchanged; the full task inventory and its 1,000-row guard remain.
+
 **TASK-685:** Run-bound Main can [settle a cut-off log-mode result](main/task-threads.md#reconcile-a-cut-off-result)
 from its saved text without resending. The receipt distinguishes a recovered
 native ID from settlement without delivery confirmation. Rollout is Main-owned.
