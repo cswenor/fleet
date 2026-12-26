@@ -53,7 +53,7 @@ class LaneThreadTests(unittest.TestCase):
         self.handoff = self.enterContext(patch.object(lane_completion, 'select_handoff', return_value='merged-next'))
         self.delivered = []
 
-    def start_lane(self, pane, ref, launch_id, session_id, *, base_head=None):
+    def start_lane(self, pane, ref, launch_id, session_id, *, base_head=None, resumed_park=None):
         slot, tree = pane['worktreePath'], pane['worktreeId']
         key = state.slot_key(slot)
         with lanelog.locked(self.c, slot) as log:
@@ -67,7 +67,8 @@ class LaneThreadTests(unittest.TestCase):
                                    'run': 'run_test', 'pad_workspace': 'scratch',
                                    'pad_workspace_id': 'workspace', 'pad_item_id': 'item',
                                    'repo': 'owner/project', 'repo_id': 123,
-                                   **({'base_head': base_head} if base_head else {})}}, expected_seq=1)
+                                   **({'base_head': base_head} if base_head else {}),
+                                   **({'resumed_park': resumed_park} if resumed_park else {})}}, expected_seq=1)
             pending = log.append('dispatch_intent', {'launch_id': launch_id, 'intent': {
                 'mode': 'create', 'slot': key, 'session_id': session_id, 'worktree': tree,
             }}, expected_seq=2)
@@ -470,6 +471,35 @@ class LaneThreadTests(unittest.TestCase):
         self.merge.assert_called_once_with(self.c, self.lane, pr=42, allow_closed=True)
         with self.assertRaisesRegex(ValueError, 'different next report'):
             self.thread('needs-next', pr=43)
+
+    def test_exact_resumed_head_supports_needs_next_and_ready(self):
+        journal = Path(self.c['_state']) / (self.lane.slot + '.jsonl')
+        head = 'a' * 40
+        for command, ref in (('needs-next', 'TASK-1'), ('ready', 'TASK-2')):
+            with self.subTest(command=command):
+                journal.unlink()
+                launch_id = f'resumed-{command}'
+                lane = self.start_lane(self.pane, 'TASK-1', launch_id, 'uuid',
+                                       resumed_park={'launch_id': 'prior', 'head': head})
+                self.thread('open')
+                self.thread('result', body='Merged the candidate.')
+
+                def date(offset):
+                    return datetime.fromtimestamp(lane.accepted_at + offset, timezone.utc).isoformat()
+
+                repo = {'id': 123, 'full_name': self.c['repo']}
+                pull = {'number': 42, 'merged_at': date(120), 'base': {'repo': repo},
+                        'head': {'ref': 'task-1', 'repo': repo, 'sha': head}}
+                commit = {'sha': head, 'committer': {'date': date(-120)}}
+                self.merge.return_value = DEFAULT
+                with patch.object(lane_completion, 'gh', side_effect=[pull, commit]):
+                    report = self.thread(command, ref, pr=42)
+                self.assertEqual((report['completion']['head_sha'], report['completion']['pr']), (head, 42))
+                self.assertIn('https://github.com/owner/project/pull/42', report['body'])
+                if command == 'ready':
+                    self.assertEqual(report['handoff'], 'merged-next')
+                receipt, = Path(self.c['_state']).glob('slot-*-thread-*.json')
+                receipt.unlink()
 
     def closed_pr_cli(self, result, *, pr_state='closed', pad_status='done', command='needs-next',
                       error=None, branch='task-1', closed_offset=65, preflight_change=None):

@@ -1058,7 +1058,7 @@ def _require_fresh_dispatch_quota(c, quota_snapshot):
 
 def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session_dir, executable_id,
                      command, item, repo_id, *, quota_snapshot, base_head=None,
-                     resume_parked=False, continue_merged=False):
+                     resume_parked=False, continue_merged=False, prepared_head=None):
     path = w['path']
     intent = {'mode': 'create', 'slot': state.slot_key(path),
               'session_id': session_id, 'worktree': w['id']}
@@ -1077,6 +1077,11 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
                                 continue_merged=continue_merged)
         _veto_unowned_panes(inventory, folds)
         _require_fresh_dispatch_quota(c, quota_snapshot)
+        if resume_parked and prepared_head is not None:
+            park = folds[path].released_completion
+            if (park.get('parked_head') == prepared_head and park.get('repo_id') == repo_id
+                    and park['branch'] == w['branch']):
+                request['resumed_park'] = {'launch_id': park['launch_id'], 'head': prepared_head}
         reserved = log.append('reserve', {'launch_id': nonce, 'ref': ref, 'session_id': session_id,
                                           'request': request}, expected_seq=folds[path].seq)
     pending = log.append('dispatch_intent', {'launch_id': nonce, 'intent': intent}, expected_seq=reserved.seq)
@@ -1257,7 +1262,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False,
             c, ref, item, w['path'], keep_uncommitted=_keep_uncommitted,
             resume_branch=park['branch'] if park is not None else None, merged_piece=merged, abandoned=abandoned)
         if park is not None and park.get('repo_id') == repo_id:
-            base_head = park['base_head']  # A resumed task tip can contain prior WIP.
+            base_head = park.get('base_head')  # A resumed task tip can contain prior WIP.
         tracked_files = _tracked(w['path']) if _keep_uncommitted else []
         w = dict(w, branch=branch)
         preparation.update(worktree=w, branch=branch, stage='prepared')
@@ -1521,10 +1526,12 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             native = health.collect(c)
             if _exact_tree(native, chosen)['id'] != w['id']:
                 raise ValueError('slot worktree identity changed during preparation; launch withheld')
+            prepared_head = (run(['git', 'rev-parse', 'HEAD'], chosen, env=_ordinary_git_env()).strip()
+                             if park is not None and park.get('parked_head') else None)
             outcome = _dispatch_logged(c, log, w, native, ref, nonce, session_id, argv,
                                        session_dir, executable_id, command, item, repo_id,
                                        quota_snapshot=fresh, base_head=base_head, resume_parked=resume_parked,
-                                       continue_merged=continue_merged)
+                                       continue_merged=continue_merged, prepared_head=prepared_head)
             orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status',
                  'in-progress', '--comment', ref + ': fresh pinned builder launched')
             if c['hooks'].get('after_launch'):

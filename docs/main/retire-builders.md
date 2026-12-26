@@ -20,8 +20,8 @@ Main confirms a fresh resume with `fleet --config CONFIG restart REF --slot PATH
 PARKED never qualifies for FRESH-READY. If launch lacks a Pad identity, use
 [legacy receipt recovery](../../README.md#finished-without-a-next-ref-explicit-park-completion).
 
-For drills, run candidate `python3 -m fleet.cli` in its checkout or neutral cwd
-with candidate `PYTHONPATH`, never another Fleet checkout. Checks use the slot.
+For drills, run candidate `python3 -m fleet.cli` from its checkout or neutral
+cwd with candidate `PYTHONPATH`. Checks use the slot.
 
 Different-ref restart needs a merged OLD PR plus Pad OLD done or a later NEXT
 handoff. Same-ref needs an OLD PR merged into `main` after launch and reachable
@@ -127,7 +127,11 @@ observe the exact clean prompt before guarded launch. Any mismatch/failure withh
 at `shell-verified-with-residue`: inspect the receipt and manually verify/clear
 the line, never retry Ctrl-U, `/exit` or restart. Normal launch remains prompt-only.
 
-In log mode, use [`retire` then `launch`](../design/lane-event-log.md#disposable-log-mode-retire-and-launch), not `restart`. [Cut-off session log](../design/lane-event-log.md#disposable-builder-with-a-cut-off-session-log).
+Log mode: [`retire` then `launch`](../design/lane-event-log.md#disposable-log-mode-retire-and-launch).
+[Cut-off session log](../design/lane-event-log.md#disposable-builder-with-a-cut-off-session-log).
+If `--pr` refuses an older head,
+[Run-bound Main can attest](../design/lane-event-log.md#attested-retirement)
+the verified merge with `retire --attest-pr N --evidence TEXT`.
 
 For an owner hold, [abandon an unpublished launch](../design/lane-event-log.md#abandon-an-unpublished-launch-under-an-owner-hold)
 with `retire --abandon-unpublished --evidence TEXT`. Run-bound Main only; the Pad task stays open.

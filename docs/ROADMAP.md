@@ -141,6 +141,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-689:** An [unchanged candidate resumed from PARK](../.omp/skills/fleet/references/quota-and-park.md#disposable-log-mode-park)
+can qualify for ordinary merge completion after the usual post-launch merge
+margin. Cross-repo PARK and external merge attribution are unchanged.
+
 **TASK-686:** `fleet next` looks up dependencies only for tasks with an eligible
 status and active plan ancestry. Proposal ranking and candidate exclusions
 are unchanged; the full task inventory and its 1,000-row guard remain.

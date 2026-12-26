@@ -122,9 +122,15 @@ def _completion(c, lane, pr, *, attestation=None, match_ready_pr=False, cutoff_b
         if (lane.last_event != 'parked' or not receipt.get('recorded')
                 or receipt.get('resume_note') != lane.park['resume_note']):
             raise ValueError('retirement requires the exact recorded PARK receipt')
-        return {'kind': 'park', 'finished_ref': lane.ref, 'launch_id': lane.launch_id,
-                'resume_note': receipt['resume_note'],
-                **({'cutoff_boundary': lane.last_event_at} if cutoff_boundary else {})}
+        proof = {'kind': 'park', 'finished_ref': lane.ref, 'launch_id': lane.launch_id,
+                 'resume_note': receipt['resume_note']}
+        head = receipt.get('head')
+        if ('repo_checkout' not in receipt and receipt.get('branch') == lane.request.get('branch')
+                and isinstance(head, str) and re.fullmatch(r'[0-9a-f]{40}', head)):
+            proof.update(parked_head=head, repo_id=lane.request.get('repo_id'))
+        if cutoff_boundary:
+            proof['cutoff_boundary'] = lane.last_event_at
+        return proof
     if 'park' in attempt:
         raise ValueError('PARK in progress; resume the same receipt before retirement')
     # The probe launcher never recorded a Run. Every actual task launch does.

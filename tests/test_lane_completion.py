@@ -41,7 +41,23 @@ class LaneMergeProofTests(unittest.TestCase):
     def test_inherited_head_merged_during_restart_is_not_attributed(self):
         self.commit['committer']['date'] = self.date(-1)
         self.commit['author']['date'] = self.date(61)
+        with self.assertRaisesRegex(ValueError, 'Main can use retire --attest-pr'):
+            self.select()
+
+    def test_resume_only_exempts_the_recorded_head_commit_time(self):
+        resumed = {'launch_id': 'parked-launch', 'head': 'a' * 40}
+        self.lane = replace(self.lane, request={**self.lane.request, 'resumed_park': resumed})
+        self.commit['committer']['date'] = self.date(-3600)
         with self.assertRaisesRegex(ValueError, 'final head committed less than'):
+            self.select()
+
+        self.commit['committer']['date'] = self.date(60)
+        self.assertEqual(self.select()['head_sha'], self.sha)
+
+        resumed['head'] = self.sha
+        self.commit['committer']['date'] = self.date(-3600)
+        self.pull['merged_at'] = self.date(59.999)
+        with self.assertRaisesRegex(ValueError, 'PR merged less than'):
             self.select()
 
     def test_new_and_rebased_final_heads_qualify_at_inclusive_boundary(self):
@@ -102,6 +118,8 @@ class LaneMergeProofTests(unittest.TestCase):
         self.assertEqual([call.args[2] for call in self.github.call_args_list],
                          [root, root + '/pulls/42', root + '/git/commits/' + self.sha])
         self.github.reset_mock()
+        self.lane = replace(self.lane, request={**self.lane.request,
+                            'resumed_park': {'launch_id': 'parked-launch', 'head': self.sha}})
         with self.assertRaisesRegex(ValueError, 'must start with task-12-'):
             lane_completion.select_external_merge(
                 self.config, self.lane, repo='Owner/Consumer', pr=42,
