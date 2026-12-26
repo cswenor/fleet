@@ -2,7 +2,8 @@
 
 ## Ownership and knowledge
 
-Fleet Main coordinates and never implements. Builders implement only their assigned
+Fleet Main coordinates and never implements. It starts on Opus 5.6 `xhigh`;
+use the [Main startup runbook](../docs/MAIN.md#start). Builders implement only their assigned
 Pad task, using `fleet launch TASK-N` in one of the two configured reusable lanes.
 Builders are fresh Sol medium omp sessions; never use worker-start for builders
 (the Phase 0 preamble forbids GitHub publication and bare Sol selected high).
@@ -71,8 +72,8 @@ apply here. Record approvals in the assigned fleet Pad task comments.
   before launch: the launcher reads the item, not an arbitrary prompt argument.
 - Fresh session for every task. Finish the old session before reusing its slot;
   do not resume context. Check actual model and thinking, not requested argv.
-- `.omp/config.yml` mirrors Project Alpha's allowed native role fallbacks for Main
-  and ordinary helper roles. `fleet launch` applies a stronger builder overlay:
+- `.omp/config.yml` sets Main and helper roles and their native fallbacks.
+  `fleet launch` applies a stronger builder overlay:
   no model fallback, pinned Sol medium, fail-closed reserve, no auto-resume,
   extended context off, compaction fixed at 200K. Never bypass a withheld launch.
 - Only configured lane worktrees. No extra worktrees, no git stash. Switch task
