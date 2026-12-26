@@ -104,10 +104,14 @@ def _preparation_receipt(c, ref):
         raise
 
 
-def _untracked(slot, *, env=None):
+def _untracked_paths(slot, *, env=None):
     paths = run(['git', 'ls-files', '--others', '--exclude-standard', '-z'], slot, text=False, env=env)
-    names = [os.fsdecode(path) for path in paths.split(b'\0') if path]
-    return names[:50], len(names)
+    return paths.split(b'\0')[:-1]
+
+
+def _untracked(slot, *, env=None):
+    paths = _untracked_paths(slot, env=env)
+    return [os.fsdecode(path) for path in paths[:50]], len(paths)
 
 
 def _rules_after_checkout(c, slot, destination, *, env=None):
@@ -573,11 +577,20 @@ def _check_prepared_ordinary_checkout(slot, branch, *, keep_uncommitted):
     _require_ordinary_clean_tracked(slot, env, keep_uncommitted=keep_uncommitted)
 
 
+def _clean_park_checkout(slot, branch):
+    from .lane_threads import _clean_checkout
+    _, head = _clean_checkout(slot, branch, operation='PARK resume',
+                              dirty_error='launch withheld: slot has uncommitted tracked work')
+    return head
+
+
 def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False,
                     next_piece_branch=None, next_piece_candidates=(), resume_park=None,
                     merged_piece=None, abandoned=None):
     """Return branch, inventory (selected proof on dry run), next-piece repo ID, and verified base."""
     env = _ordinary_git_env()
+    if resume_park is not None:
+        env['GIT_NO_REPLACE_OBJECTS'] = '1'
 
     def git(*args, **kwargs):
         return run(['git', *args], slot, env=env, **kwargs)
@@ -668,7 +681,11 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         branch, head = resume_park['branch'], resume_park.get('parked_head')
         switching = current != branch
         _check_branch_git_context(slot, env, switching=switching)
-        _require_ordinary_clean_tracked(slot, env)
+        if head:
+            current_head = _clean_park_checkout(slot, current)
+        else:
+            _require_ordinary_clean_tracked(slot, env)
+            current_head = None
         if switching:
             if not head:
                 raise ValueError(f'launch withheld: PARK has no recorded Fleet head; Main must verify the '
@@ -682,7 +699,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
             if owner and Path(owner).resolve() != Path(slot).resolve():
                 raise ValueError(f'launch withheld: PARK branch {branch} is checked out in another worktree')
         else:
-            tip = git('rev-parse', 'HEAD').strip() if head else None
+            tip = current_head
         if head and tip != head:
             raise ValueError(f'launch withheld: PARK branch {branch} does not match recorded head {head}')
         if switching:
@@ -690,10 +707,15 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
             git('read-tree', '--no-recurse-submodules', '--dry-run', '-m', '-u', 'HEAD', head)
         if (switching or dry_run) and c.get('builder', {}).get('rules_file'):
             _rules_after_checkout(c, slot, head or 'HEAD', env=env)
-        inventory = None if dry_run else _untracked(slot, env=env)
-        if switching and not dry_run:
-            git('switch', '--no-guess', '--no-recurse-submodules', '--no-overwrite-ignore', branch)
-        return branch, inventory, None, None
+        if dry_run:
+            return branch, None, None, None
+        if not switching:
+            return branch, _untracked(slot, env=env), None, None
+        paths = set(_untracked_paths(slot, env=env))
+        git('switch', '--no-guess', '--no-recurse-submodules', '--no-overwrite-ignore', branch)
+        # Ignore rules can hide a user's file on either side of the switch.
+        paths.update(_untracked_paths(slot, env=env))
+        return branch, ([os.fsdecode(path) for path in sorted(paths)[:50]], len(paths)), None, None
     if abandoned is None and (same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower())):
         _check_branch_git_context(slot, env, switching=False)
         if same_ref:
@@ -1562,7 +1584,8 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         # A log-mode create replaces the PTY's original shell. Legacy reuse
         # still runs in a subshell so the operator gets their shell back.
         command = cwd + (clean_exec if logged else f'({clean_exec})')
-        if piece_repo_id is None or merged is not None:
+        recorded_park_head = park.get('parked_head') if park is not None else None
+        if not recorded_park_head and (piece_repo_id is None or merged is not None):
             # Checkout can run a successful hook that leaves tracked edits.
             _check_prepared_ordinary_checkout(w['path'], branch, keep_uncommitted=_keep_uncommitted)
         if logged:
@@ -1572,8 +1595,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             native = health.collect(c)
             if _exact_tree(native, chosen)['id'] != w['id']:
                 raise ValueError('slot worktree identity changed during preparation; launch withheld')
-            prepared_head = (run(['git', 'rev-parse', 'HEAD'], chosen, env=_ordinary_git_env()).strip()
-                             if park is not None and park.get('parked_head') else None)
+            prepared_head = _clean_park_checkout(chosen, branch) if recorded_park_head else None
             outcome = _dispatch_logged(c, log, w, native, ref, nonce, session_id, argv,
                                        session_dir, executable_id, command, item, repo_id,
                                        quota_snapshot=fresh, base_head=base_head, resume_parked=resume_parked,

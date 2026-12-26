@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from io import StringIO
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -1189,7 +1190,8 @@ class LaneRetirementTests(unittest.TestCase):
         base = git('rev-parse', 'HEAD')
         candidate = Path(self.slot) / 'candidate'
         candidate.write_text('Parked work\n')
-        git('add', candidate.name)
+        rules.write_text('Parked rules\n')
+        git('add', candidate.name, rules.name)
         git(*commit, 'Parked work')
         parked_head = git('rev-parse', 'HEAD')
         bindings = {**self.fold().request, 'branch': 'task-1', 'base_head': base}
@@ -1260,7 +1262,9 @@ class LaneRetirementTests(unittest.TestCase):
 
             for ref in ('TASK-2', 'TASK-3'):
                 git('switch', '-qc', ref.lower(), base)
-                git(*commit, ref, '--allow-empty')
+                (Path(self.slot) / '.gitignore').write_text('visible-after-switch\n')
+                git('add', '.gitignore')
+                git(*commit, ref)
                 self.record_successor(self.slot, ref, ref.lower())
             outgoing = git('rev-parse', 'HEAD')
             git('switch', '-q', 'task-1')
@@ -1291,6 +1295,18 @@ class LaneRetirementTests(unittest.TestCase):
             rules.write_text('Dirty rules\n')
             refuses_without_switch('uncommitted tracked work')
             rules.write_text('Project rules\n')
+            git('config', 'core.trustctime', 'false')
+            git('config', 'core.checkStat', 'minimal')
+            older = time.time() - 10
+            os.utime(rules, (older, older))
+            git('add', rules.name)  # Seed a non-racy, clean index stat entry.
+            original = rules.stat()
+            rules.write_text('Unsaved rules\n')
+            os.utime(rules, ns=(original.st_atime_ns, original.st_mtime_ns))
+            self.assertEqual(git('status', '--porcelain', '--untracked-files=no'), '')
+            refuses_without_switch('uncommitted tracked work')
+            self.assertEqual(rules.read_text(), 'Unsaved rules\n')
+            rules.write_text('Project rules\n')
             candidate.write_text('User data\n')
             refuses_without_switch('would overwrite ignored or untracked paths')
             (Path(self.slot) / '.git/info/exclude').write_text('candidate\n')
@@ -1302,9 +1318,21 @@ class LaneRetirementTests(unittest.TestCase):
             git('bisect', 'reset')
             kept = Path(self.slot) / 'keep'
             kept.write_text('Keep me\n')
+            newly_visible = Path(self.slot) / 'visible-after-switch'
+            newly_visible.write_text('Private data\n')
+            self.assertNotIn(newly_visible.name, git('ls-files', '--others', '--exclude-standard').splitlines())
+            git('replace', parked_head, base)
             receipt = invoke(*resume)
             invoke(*resume, error='STARTED')
             self.assertEqual(kept.read_text(), 'Keep me\n')
+            self.assertEqual(newly_visible.read_text(), 'Private data\n')
+            self.assertEqual(candidate.read_text(), 'Parked work\n')
+            self.assertEqual(rules.read_text(), 'Parked rules\n')
+            prompt, = Path(self.slot).glob('prompt-*.txt')
+            notice = next(line for line in prompt.read_text().splitlines()
+                          if line.startswith('Pre-existing untracked files'))
+            self.assertIn('"keep"', notice)
+            self.assertIn('"visible-after-switch"', notice)
 
         self.assertEqual((receipt['phase'], receipt['branch']), ('STARTED', 'task-1'))
         self.assertNotEqual(receipt['session_id'], 'uuid')
