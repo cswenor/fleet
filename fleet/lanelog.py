@@ -37,7 +37,7 @@ class Snapshot:
     released_completion: dict | None = None
     released_merge_attempt: tuple[str, int, str, str, str] | None = None
     park_releases: dict[str, dict] = field(default_factory=dict)
-    last_acceptance_by_ref: dict[str, float] = field(default_factory=dict)
+    accepted_refs: set[str] = field(default_factory=set)
     retirement_started_seq: int | None = None
     last_event: str | None = None
     origin: str | None = None
@@ -407,14 +407,14 @@ def _apply(current, event):
                         evidence=current.evidence if kind == 'release' else payload.get('evidence'),
                         shell=payload.get('shell'), park=park, released_completion=released_completion,
                         released_merge_attempt=released_merge_attempt, park_releases=current.park_releases,
-                        last_acceptance_by_ref=current.last_acceptance_by_ref,
+                        accepted_refs=current.accepted_refs,
                         last_event=kind, last_event_at=event_at, origin=origin,
                         cutover_pad_workspace=cutover_pad_workspace)
 
     if kind == 'reserve':
         return Snapshot(seq, slot=slot, phase=destination, park=park, released_completion=released_completion,
                         released_merge_attempt=released_merge_attempt, park_releases=current.park_releases,
-                        last_acceptance_by_ref=current.last_acceptance_by_ref,
+                        accepted_refs=current.accepted_refs,
                         last_event=kind, last_event_at=event_at, origin=origin,
                         cutover_pad_workspace=cutover_pad_workspace, **payload)
     changes = {key: value for key, value in payload.items()
@@ -440,9 +440,9 @@ def _apply(current, event):
             accepted_at = startup.timestamp()
         changes['accepted_at'] = accepted_at
         current.park_releases.pop(current.ref, None)
-        current.last_acceptance_by_ref[current.ref] = event_at
+        current.accepted_refs.add(current.ref)
     if kind in ('reconcile_legacy_accepted', 'reconcile_legacy_parked'):
-        current.last_acceptance_by_ref[payload['ref']] = event_at
+        current.accepted_refs.add(payload['ref'])
     if 'proof' in payload:
         changes['reason'] = None
     if destination == 'RETIRING':

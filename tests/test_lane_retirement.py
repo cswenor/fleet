@@ -4,7 +4,6 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from io import StringIO
 import json
-import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -1182,15 +1181,7 @@ class LaneRetirementTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'another lane accepted TASK-1'):
             launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_parked=True)
 
-    def test_park_resume_refuses_acceptance_elsewhere_before_delayed_retirement(self):
-        other = self.add_other_lane()
-        self.record_park(branch='task', head='a' * 40)
-        self.record_successor(other, 'TASK-1', 'task-1')
-        self.retire(pr=None)
-        with self.assertRaisesRegex(ValueError, 'another lane accepted TASK-1'):
-            launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_parked=True)
-
-    def test_park_resume_allows_acceptance_elsewhere_before_the_parked_launch(self):
+    def test_reused_park_refuses_older_acceptance_without_changing_latest_park(self):
         other = self.add_other_lane()
         self.record_successor(other, 'TASK-1', 'task-1')
         bindings = self.fold().request
@@ -1198,8 +1189,10 @@ class LaneRetirementTests(unittest.TestCase):
         self.start(bindings)
         self.record_park(branch='task', head='a' * 40)
         self.retire(pr=None)
-        folds = launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_parked=True)
-        self.assertEqual(folds[self.slot].phase, 'FREE')
+        launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_parked=True)
+        self.record_successor(self.slot, 'TASK-2', 'task-2')
+        with self.assertRaisesRegex(ValueError, 'another lane accepted TASK-1'):
+            launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_parked=True)
 
     def test_unreadable_removed_lane_journal_withholds_park_resume(self):
         self.record_park(branch='task', head='a' * 40)
@@ -1210,6 +1203,8 @@ class LaneRetirementTests(unittest.TestCase):
         self.c['builder']['slots'] = [self.slot]
         journal = Path(self.c['_state']) / (state.slot_key(other) + '.jsonl')
         journal.write_bytes(b'not a lane record\n')
+        launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_parked=True)
+        self.record_successor(self.slot, 'TASK-3', 'task-3')
         with self.assertRaisesRegex(ValueError, journal.name):
             launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_parked=True)
 
@@ -1228,8 +1223,7 @@ class LaneRetirementTests(unittest.TestCase):
         base = git('rev-parse', 'HEAD')
         candidate = Path(self.slot) / 'candidate'
         candidate.write_text('Parked work\n')
-        rules.write_text('Parked rules\n')
-        git('add', candidate.name, rules.name)
+        git('add', candidate.name)
         git(*commit, 'Parked work')
         parked_head = git('rev-parse', 'HEAD')
         bindings = {**self.fold().request, 'branch': 'task-1', 'base_head': base}
@@ -1300,9 +1294,7 @@ class LaneRetirementTests(unittest.TestCase):
 
             for ref in ('TASK-2', 'TASK-3'):
                 git('switch', '-qc', ref.lower(), base)
-                (Path(self.slot) / '.gitignore').write_text('visible-after-switch\n')
-                git('add', '.gitignore')
-                git(*commit, ref)
+                git(*commit, ref, '--allow-empty')
                 self.record_successor(self.slot, ref, ref.lower())
             outgoing = git('rev-parse', 'HEAD')
             git('switch', '-q', 'task-1')
@@ -1313,74 +1305,29 @@ class LaneRetirementTests(unittest.TestCase):
             git('switch', '-q', 'task-3')
             seed = self.journal.read_bytes()
 
-            def refuses_without_switch(error):
+            def refuses_without_launch(error, branch, head):
                 invoke(*resume, error=error)
-                self.assertEqual((git('branch', '--show-current'), git('rev-parse', 'HEAD')), ('task-3', outgoing))
+                self.assertEqual((git('branch', '--show-current'), git('rev-parse', 'HEAD')), (branch, head))
                 self.assertEqual(self.journal.read_bytes(), seed)
                 native.assert_not_called()
 
-            git('branch', '-m', 'task-1', 'preserved')
-            refuses_without_switch('does not exist locally')
-            git('branch', '-m', 'preserved', 'task-1')
+            switch = ('switch', '--no-guess', '--no-overwrite-ignore', 'task-1')
+            refuses_without_launch(f'git -C {self.slot} {" ".join(switch)}', 'task-3', outgoing)
             git('branch', '-f', 'task-1', base)
-            refuses_without_switch('does not match recorded head')
-            git('branch', '-f', 'task-1', parked_head)
-            with tempfile.TemporaryDirectory() as sibling:
-                linked = str(Path(sibling) / 'checkout')
-                git('worktree', 'add', '-q', linked, 'task-1')
-                refuses_without_switch('checked out in another worktree')
-                git('worktree', 'remove', linked)
-            rules.write_text('Dirty rules\n')
-            refuses_without_switch('uncommitted tracked work')
-            rules.write_text('Project rules\n')
-            git('config', 'core.trustctime', 'false')
-            git('config', 'core.checkStat', 'minimal')
-            older = time.time() - 10
-            os.utime(rules, (older, older))
-            git('add', rules.name)  # Seed a non-racy, clean index stat entry.
-            original = rules.stat()
-            rules.write_text('Unsaved rules\n')
-            os.utime(rules, ns=(original.st_atime_ns, original.st_mtime_ns))
-            self.assertEqual(git('status', '--porcelain', '--untracked-files=no'), '')
-            refuses_without_switch('uncommitted tracked work')
-            self.assertEqual(rules.read_text(), 'Unsaved rules\n')
-            rules.write_text('Project rules\n')
-            candidate.write_text('User data\n')
-            refuses_without_switch('would overwrite ignored or untracked paths')
-            (Path(self.slot) / '.git/info/exclude').write_text('candidate\n')
-            refuses_without_switch('would overwrite ignored or untracked paths')
-            self.assertEqual(candidate.read_text(), 'User data\n')
-            candidate.unlink()
-            git('bisect', 'start')
-            refuses_without_switch('Git operation in progress')
-            git('bisect', 'reset')
-            hook = Path(self.slot) / '.git/hooks/post-checkout'
-            hook.write_text("#!/bin/sh\nprintf '%s\\n' 'Hook edit' > rules.md\n")
-            hook.chmod(0o700)
-            invoke(*resume, error='uncommitted tracked work')
-            self.assertEqual(rules.read_text(), 'Hook edit\n')
-            self.assertEqual(self.journal.read_bytes(), seed)
-            native.assert_not_called()
-            hook.unlink()
-            rules.write_text('Parked rules\n')
+            git(*switch)
+            refuses_without_launch('does not match recorded head', 'task-1', base)
             git('switch', '-q', 'task-3')
-            kept = Path(self.slot) / 'keep'
-            kept.write_text('Keep me\n')
-            newly_visible = Path(self.slot) / 'visible-after-switch'
-            newly_visible.write_text('Private data\n')
-            self.assertNotIn(newly_visible.name, git('ls-files', '--others', '--exclude-standard').splitlines())
-            git('replace', parked_head, base)
+            git('branch', '-f', 'task-1', parked_head)
+            git(*switch)
+            rules.write_text('Dirty rules\n')
+            refuses_without_launch('uncommitted tracked work', 'task-1', parked_head)
+            rules.write_text('Project rules\n')
+            git('bisect', 'start')
+            refuses_without_launch('Git operation in progress', 'task-1', parked_head)
+            git('bisect', 'reset')
             receipt = invoke(*resume)
             invoke(*resume, error='STARTED')
-            self.assertEqual(kept.read_text(), 'Keep me\n')
-            self.assertEqual(newly_visible.read_text(), 'Private data\n')
             self.assertEqual(candidate.read_text(), 'Parked work\n')
-            self.assertEqual(rules.read_text(), 'Parked rules\n')
-            prompt = Path(self.slot) / f'prompt-{receipt["id"]}.txt'
-            notice = next(line for line in prompt.read_text().splitlines()
-                          if line.startswith('Pre-existing untracked files'))
-            self.assertIn('"keep"', notice)
-            self.assertIn('"visible-after-switch"', notice)
 
         self.assertEqual((receipt['phase'], receipt['branch']), ('STARTED', 'task-1'))
         self.assertNotEqual(receipt['session_id'], 'uuid')

@@ -50,17 +50,16 @@ A completed `PARKED` fold remains occupied until Main retires the idle lane:
 After `FREE`, Main can separately launch a different eligible ref or run
 `fleet --config CONFIG launch REF --slot SLOT --resume-parked` for the exact
 parked Pad item in that slot, even after other tasks used it. Resume requires
-normal admission and no Fleet launch hooks. Fleet's Git switch preserves
-uncommitted and untracked files. It switches only to the existing branch at its
-recorded PARK head. The project's Git `post-checkout` hook runs as on other
-Fleet checkouts; the project owns its effects. Fleet rechecks tracked
-cleanliness and head before dispatch. Older receipts without a head and
-cross-repo PARKs still require the original checkout and no intervening
-accepted launch. The parked launch must be the ref's newest acceptance in all
-retained lane journals, even for lanes removed from config. A current
-assignment also blocks resume. A candidate can
-merge unchanged and qualify for ordinary PR completion at least 60 seconds
-after resume acceptance.
+normal admission and no Fleet launch hooks. If the lane was reused, the
+parked branch must be checked out at its recorded head, with clean tracked
+files and no Git operation in progress. Fleet does not switch branches.
+Main can run `git -C SLOT switch --no-guess --no-overwrite-ignore BRANCH`
+and retry. If another retained lane journal ever accepted this ref, including
+a lane removed from config, ask Fleet Main; there is no automatic recovery.
+An unreadable journal also blocks resume after reuse. Resuming the last
+retirement is unchanged, including older and cross-repo receipts without a
+recorded head. An unchanged candidate can qualify for ordinary PR completion
+at least 60 seconds after resume acceptance.
 Do not use legacy restart or reconcile, log-mode ready, or log-mode needs-next
 to release it.
 

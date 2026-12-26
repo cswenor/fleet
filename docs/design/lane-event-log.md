@@ -508,19 +508,17 @@ Git operation before launching, even when no checkout switch is needed.
 Investigation, attestation and PARK do not qualify. For a completed PARK,
 Main can instead use
 `launch REF --slot SLOT --resume-parked` on the exact retired Pad item and slot.
-Only acceptance of the same ref consumes that slot's PARK proof. Resume
-requires the parked launch to be the newest acceptance of the ref across
-all retained journals, including removed lanes. A current assignment or an
-unreadable journal blocks resume. Fleet refuses configured launch hooks and
-in-progress Git operations. It also refuses a nested Git repository in the
-lane when switching. It can switch to the existing local branch at
-the recorded PARK head if tracked files are clean, the branch is not checked
-out elsewhere and Fleet's Git operations would not overwrite ignored or
-untracked paths. The project's Git `post-checkout` hook runs as on other
-Fleet checkouts; the project owns its effects. Fleet rechecks tracked
-cleanliness and the exact head before dispatch. Fleet never resets a branch.
-Without a recorded head (older or cross-repo PARK), the branch must already
-be checked out and no successor may have been accepted in that slot.
+Only acceptance of the same ref consumes that slot's PARK proof. Normal
+admission and the refusal of configured launch hooks are unchanged.
+If the PARK is not the last retirement, resume requires a recorded PARK
+head, the parked branch checked out at that head, clean tracked files,
+and no Git operation in progress. Fleet never switches branches for PARK
+resume. Main can run
+`git -C SLOT switch --no-guess --no-overwrite-ignore BRANCH` and retry.
+If another retained lane journal ever accepted the ref, including a removed
+lane's journal, there is no automatic recovery; ask Fleet Main. Unreadable
+journals block resume after reuse. The last-retirement path is unchanged,
+including older and cross-repo receipts without a recorded head.
 If launch refuses
 before input, correct the refusal and use `launch` again; after a dispatch
 intent use reconcile, not replay. No `restart` wrapper or live flip.
