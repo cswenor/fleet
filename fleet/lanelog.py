@@ -36,7 +36,7 @@ class Snapshot:
     park: dict | None = None
     released_completion: dict | None = None
     released_merge_attempt: tuple[str, int, str, str, str] | None = None
-    park_releases: dict[str, tuple[dict, float]] = field(default_factory=dict)
+    park_releases: dict[str, dict] = field(default_factory=dict)
     last_acceptance_by_ref: dict[str, float] = field(default_factory=dict)
     retirement_started_seq: int | None = None
     last_event: str | None = None
@@ -390,7 +390,7 @@ def _apply(current, event):
             if 'base_head' in current.request:
                 released_completion.update(base_head=current.request['base_head'],
                                            repo_id=current.request['repo_id'])
-            current.park_releases[current.ref] = (released_completion, event_at)
+            current.park_releases[current.ref] = released_completion
         if (released_completion and released_completion.get('kind') == 'merge'
                 and 'attestation' not in released_completion
                 and current.evidence['proof'].get('source') in

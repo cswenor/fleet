@@ -1003,7 +1003,7 @@ class LaneRetirementTests(unittest.TestCase):
                 self.retire()
         self.assertEqual((self.fold().phase, self.actions), ('RETIRING', [('close',)]))
 
-    def assert_successor_rejects_other_slots(self):
+    def add_other_lane(self):
         other = str(Path(self.slot) / 'other')
         Path(other).mkdir()
         with lanelog.locked(self.c, other) as log:
@@ -1011,6 +1011,10 @@ class LaneRetirementTests(unittest.TestCase):
                        'evidence': {'disposition': 'NO-LEGACY-OCCUPANCY',
                                     'proof': {'source': 'fixture'}}}, expected_seq=0)
         self.c['builder'].update(slots=[other, self.slot], max=2)
+        return other
+
+    def assert_successor_rejects_other_slots(self):
+        other = self.add_other_lane()
         for selected in (self.slot, other, None):
             with (self.subTest(slot=selected), patch.object(launcher, 'require_descriptor_exec'),
                   patch.object(launcher, 'resolve_model') as model):
@@ -1177,6 +1181,25 @@ class LaneRetirementTests(unittest.TestCase):
         self.c['builder']['slots'] = [self.slot]
         with self.assertRaisesRegex(ValueError, 'another lane accepted TASK-1'):
             launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_parked=True)
+
+    def test_park_resume_refuses_acceptance_elsewhere_before_delayed_retirement(self):
+        other = self.add_other_lane()
+        self.record_park(branch='task', head='a' * 40)
+        self.record_successor(other, 'TASK-1', 'task-1')
+        self.retire(pr=None)
+        with self.assertRaisesRegex(ValueError, 'another lane accepted TASK-1'):
+            launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_parked=True)
+
+    def test_park_resume_allows_acceptance_elsewhere_before_the_parked_launch(self):
+        other = self.add_other_lane()
+        self.record_successor(other, 'TASK-1', 'task-1')
+        bindings = self.fold().request
+        self.journal.unlink()
+        self.start(bindings)
+        self.record_park(branch='task', head='a' * 40)
+        self.retire(pr=None)
+        folds = launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_parked=True)
+        self.assertEqual(folds[self.slot].phase, 'FREE')
 
     def test_unreadable_removed_lane_journal_withholds_park_resume(self):
         self.record_park(branch='task', head='a' * 40)

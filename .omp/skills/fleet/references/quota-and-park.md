@@ -56,8 +56,9 @@ recorded PARK head. The project's Git `post-checkout` hook runs as on other
 Fleet checkouts; the project owns its effects. Fleet rechecks tracked
 cleanliness and head before dispatch. Older receipts without a head and
 cross-repo PARKs still require the original checkout and no intervening
-accepted launch. An assigned ref or a later acceptance in another lane
-(including one since removed from config) blocks resume. A candidate can
+accepted launch. The parked launch must be the ref's newest acceptance in all
+retained lane journals, even for lanes removed from config. A current
+assignment also blocks resume. A candidate can
 merge unchanged and qualify for ordinary PR completion at least 60 seconds
 after resume acceptance.
 Do not use legacy restart or reconcile, log-mode ready, or log-mode needs-next

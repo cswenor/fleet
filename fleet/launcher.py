@@ -875,15 +875,20 @@ def _lane_admission(c, ref, requested, *, selected=None, writer=None, resume_par
         raise ValueError(f'launch withheld: {ref} already assigned in the lane log')
     if resume_parked:
         lane = folds[requested]
-        completion, released_at = lane.park_releases.get(ref, ({}, 0))
+        completion = lane.park_releases.get(ref, {})
         if (completion.get('finished_ref') != ref or not completion.get('resume_note')
                 or not completion.get('branch')):
             raise ValueError('launch withheld: --resume-parked requires a completed PARK retirement '
                              'for this ref in the requested slot')
+        # A same-slot acceptance consumes this proof. The remaining park must
+        # belong to the newest accepted launch across all retained journals.
+        parked_acceptance = lane.last_acceptance_by_ref.get(ref)
+        if parked_acceptance is None:
+            raise ValueError(f'launch withheld: no recorded acceptance for the parked {ref} launch')
         other_lanes = chain((other for other in folds.values() if other.slot != lane.slot),
                             lanelog._removed_lane_snapshots(c, (fold.slot for fold in folds.values())))
-        if any(other.last_acceptance_by_ref.get(ref, float('-inf')) >= released_at for other in other_lanes):
-            raise ValueError(f'launch withheld: another lane accepted {ref} after its PARK retirement')
+        if any(other.last_acceptance_by_ref.get(ref, float('-inf')) >= parked_acceptance for other in other_lanes):
+            raise ValueError(f'launch withheld: another lane accepted {ref} at or after the parked launch acceptance')
         if not completion.get('parked_head') and completion != lane.released_completion:
             raise ValueError('launch withheld: the lane was reused after PARK without a recorded Fleet head '
                              '(older or cross-repo PARK); Main must verify the original checkout and reconcile')
@@ -1149,7 +1154,7 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
         _veto_unowned_panes(inventory, folds)
         _require_fresh_dispatch_quota(c, quota_snapshot)
         if resume_parked and prepared_head is not None:
-            park, _ = folds[path].park_releases[ref]
+            park = folds[path].park_releases[ref]
             if park.get('parked_head') and park['parked_head'] != prepared_head:
                 raise ValueError('launch withheld: prepared checkout no longer matches the recorded PARK head')
             if park.get('parked_head') and park.get('repo_id') == repo_id:
@@ -1224,7 +1229,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False,
             folds = _initial_lane_admission(c, ref, slot, resume_parked=resume_parked,
                                             continue_merged=continue_merged)
             if resume_parked:
-                park, _ = folds[slot].park_releases[ref]
+                park = folds[slot].park_releases[ref]
             if continue_merged:
                 merged = folds[slot].released_completion
         c = resolve_model(c, ref, model=model, thinking=thinking)

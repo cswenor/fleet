@@ -508,11 +508,12 @@ Git operation before launching, even when no checkout switch is needed.
 Investigation, attestation and PARK do not qualify. For a completed PARK,
 Main can instead use
 `launch REF --slot SLOT --resume-parked` on the exact retired Pad item and slot.
-Only acceptance of the same ref consumes that slot's PARK proof. A later
-acceptance in another lane or a current assignment blocks resume. The
-acceptance check includes retained journals from removed lanes; an
+Only acceptance of the same ref consumes that slot's PARK proof. Resume
+requires the parked launch to be the newest acceptance of the ref across
+all retained journals, including removed lanes. A current assignment or an
 unreadable journal blocks resume. Fleet refuses configured launch hooks and
-in-progress Git operations. It can switch to the existing local branch at
+in-progress Git operations. It also refuses a nested Git repository in the
+lane when switching. It can switch to the existing local branch at
 the recorded PARK head if tracked files are clean, the branch is not checked
 out elsewhere and Fleet's Git operations would not overwrite ignored or
 untracked paths. The project's Git `post-checkout` hook runs as on other
