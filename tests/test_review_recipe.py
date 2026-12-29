@@ -274,13 +274,21 @@ printf '%s\n' "$LIVE_PR"
         # Fixtures exercise the stock JSONL fields the gate uses, not reviewer prose.
         self.executable('omp', r'''
 test "$*" != '' && test -f review.yml && test -f review-input.json || exit 99
-for prompt do :; done
+for arg do :; done
+file=
+case $arg in
+  --print) prompt=/dev/stdin ;;
+  @*) file=${arg#@}; prompt=$file ;;
+  *) exit 99 ;;
+esac
 {
   echo '{"type":"session","id":"accepted-review"}'
   echo '{"type":"model_change","model":"openai-codex/gpt-6.2-sol","resolvedModelIsFallback":false}'
   echo '{"type":"thinking_level_change","thinkingLevel":"medium"}'
-  jq -nc --arg prompt "$prompt" '{type:"message",message:{role:"user",content:[{type:"text",text:$prompt}]}}'
-  for file in diff.patch target-policy.md "${FAKE_HEAD_FILE:-tree/change.txt}"; do
+  jq -nc --arg file "$file" --rawfile prompt "$prompt" '
+    (if $file == "" then $prompt else "<file name=\"\($file)\">\n\($prompt)\n</file>\n" end)
+    | {type:"message",message:{role:"user",content:[{type:"text",text:.}]}}'
+  for file in diff.patch "${FAKE_HEAD_FILE:-tree/change.txt}"; do
     test "$file" != diff.patch || test "${OMIT_PATCH_READ:-}" != yes || continue
     test "$file" != "${FAKE_HEAD_FILE:-tree/change.txt}" || test "${OMIT_HEAD_READ:-}" != yes || continue
     count=$(awk 'END {print NR}' "$file")
@@ -364,13 +372,117 @@ exit "${FAKE_REVIEW_EXIT:-0}"
         self.assertTrue(directory.name.startswith(f'fleet-review-{repo_slug}-pr1-{self.head}.'), directory.name)
         return directory
 
-    def check(self, directory, **changes):
-        return self.invoke(self.consumer / CHECK_REVIEW, directory, **changes)
+    def check(self, directory, number='1', repo='owner/project', branch='main', **changes):
+        return self.invoke(self.consumer / CHECK_REVIEW, directory, number, repo, branch, **changes)
 
     def assert_refused(self, result, reason):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertFalse({'PASS', 'BASELINE-ONLY', 'WITHHOLD'}.intersection(result.stdout.splitlines()), result.stdout)
         self.assertIn(reason, result.stderr)
+
+    def read_ranges(self, content):
+        path = self.scratch / 'range-input'
+        path.write_bytes(content)
+        result = subprocess.run(
+            ['bash', '-c', f'source {shlex.quote(str(self.consumer / RUN_REVIEW))}; review_read_ranges "$1"',
+             'bash', str(path)],
+            cwd=self.consumer, env=self.env, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.splitlines()
+
+    def test_read_ranges_cover_line_and_byte_boundaries(self):
+        for count in (1, 300, 301, 2113):
+            with self.subTest(count=count):
+                ranges = self.read_ranges(('x\n' * count).encode())
+                self.assertEqual(ranges, [
+                    f'{start}-{min(start + 299, count)}:raw'
+                    for start in range(1, count + 1, 300)
+                ])
+        ranges = self.read_ranges(('a' * 39990 + '\n' + 'b' * 20 + '\n').encode())
+        self.assertEqual(ranges, ['1-1:raw', '2-2:raw'])
+        self.assertEqual(self.read_ranges(('z' * 40001 + '\nq\n').encode()), ['1-1:raw', '2-2:raw'])
+
+    def test_review_scripts_avoid_bash4_only_syntax(self):
+        for script in (RUN_REVIEW, CHECK_REVIEW):
+            with self.subTest(script=script):
+                self.assertNotRegex(
+                    (FLEET_ROOT / script).read_text(),
+                    r'\$\{[^}\n]*(?:,,|\^\^)|\b(?:mapfile|readarray)\b|\bdeclare[ \t]+-A\b',
+                )
+
+    def test_prompt_embeds_policy_and_lists_exact_patch_and_skill_reads(self):
+        self.prepare(head_changes={'change.txt': '\n'.join(f'candidate {i}' for i in range(301)) + '\n'})
+        code, contract = self.host_skills()
+        directory = self.packet()
+        prompt = (directory / 'prompt.txt').read_text()
+        policy_start = prompt.index('--- Begin full target policy ---')
+        policy_end = prompt.index('--- End full target policy ---')
+        brief_start = prompt.index('--- Begin brief context ---')
+        self.assertIn('Project policy.', prompt[policy_start:policy_end])
+        self.assertLess(policy_end, brief_start)
+        self.assertNotIn('candidate 300', prompt)
+        reads = prompt.split('Read every line of this list before the verdict, using read with :raw exactly as shown:\n', 1)[1]
+        reads = reads.split('Follow the bundled Fleet policy', 1)[0].splitlines()
+        expected = []
+        for path in (directory / 'diff.patch', code, contract):
+            lines = path.read_text().splitlines()
+            start = 1
+            while start <= len(lines):
+                end = min(start + 299, len(lines))
+                expected.append(f'{path}:{start}-{end}:raw')
+                start = end + 1
+        self.assertEqual(reads, expected)
+
+    def test_large_policy_is_prompt_input_not_a_required_read(self):
+        policy = ('policy line\n' * 15000).encode()
+        self.prepare(target_changes={'.omp/skills/fleet/references/review-policy.md': policy})
+        directory = self.packet()
+        checked = self.check(directory)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        session = (directory / 'session/reviewer.jsonl').read_text()
+        self.assertNotIn('target-policy.md', session)
+        prompt = directory / 'prompt.txt'
+        prompt.write_text(prompt.read_text().replace('policy line', 'changed policy line', 1))
+        review_input = json.loads((directory / 'review-input.json').read_text())
+        review_input['sha256']['prompt.txt'] = hashlib.sha256(prompt.read_bytes()).hexdigest()
+        (directory / 'review-input.json').write_text(json.dumps(review_input))
+        self.assert_refused(self.check(directory), 'prompt differs from the pinned template')
+
+    def test_checker_requires_main_supplied_coordinates(self):
+        self.prepare()
+        directory = self.packet()
+        for args, reason in (
+            ((), 'usage: bash check-review.sh DIR PR_NUMBER OWNER/REPO TARGET_BRANCH'),
+            (('2', 'owner/project', 'main'), 'review packet PR number differs'),
+            (('1', 'other/project', 'main'), 'review packet repository differs'),
+            (('1', 'owner/project', 'release'), 'review packet target branch differs'),
+        ):
+            with self.subTest(args=args):
+                result = self.invoke(self.consumer / CHECK_REVIEW, directory, *args)
+                self.assert_refused(result, reason)
+
+    def test_checker_rejects_packet_selected_branch_before_sourcing_target_runner(self):
+        marker_old = self.scratch / 'old-runner-marker'
+        marker_new = self.scratch / 'new-runner-marker'
+        runner = self.consumer / RUN_REVIEW
+        runner.write_text(runner.read_text() + '\ntest -z "${MARKER_OLD:-}" || : > "$MARKER_OLD"\n')
+        self.prepare()
+        self.git('switch', '-q', 'main')
+        self.git('switch', '-qc', 'release')
+        runner.write_text(runner.read_text() + '\ntest -z "${MARKER_NEW:-}" || : > "$MARKER_NEW"\n')
+        self.git('add', str(RUN_REVIEW))
+        self.git('commit', '-qm', 'changed target runner')
+        self.git('switch', '-q', 'change')
+        env = {'MARKER_OLD': str(marker_old), 'MARKER_NEW': str(marker_new)}
+        refused = self.check(self.packet(), branch='release', **env)
+        self.assert_refused(refused, 'review packet target branch differs')
+        self.assertFalse(marker_old.exists())
+        self.assertFalse(marker_new.exists())
+        checked = self.check(self.packet(), **env)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertTrue(marker_old.exists())
+        self.assertFalse(marker_new.exists())
 
     def test_exact_run_in_consumer_and_stale_target(self):
         self.prepare()
@@ -656,7 +768,6 @@ exit "${FAKE_REVIEW_EXIT:-0}"
             ('gpt-6.2-sol', 'another-model', 'model was not exclusively Sol'),
             ('\"resolvedModelIsFallback\":false', '\"resolvedModelIsFallback\":true', 'model was not exclusively Sol'),
             ('\"medium\"', '\"high\"', 'thinking was not exclusively medium'),
-            ('\"toolCallId\":\"target-policy.md\"', '\"toolCallId\":\"unmatched\"', 'target-policy.md: lines 1-'),
             ('\"toolCallId\":\"diff.patch\"', '\"toolCallId\":\"unmatched\"', 'diff.patch: lines 1-'),
             ('\"PASS\"', '\"No verdict\"', 'one standalone PASS'),
         ):
@@ -757,6 +868,8 @@ exit "${FAKE_REVIEW_EXIT:-0}"
         directory = self.packet()
         log = directory / 'session/reviewer.jsonl'
         original = log.read_text().splitlines()
+        self.assertIn(f'code-review reference: {code.parent}/references/extra.md\n',
+                      (directory / 'prompt.txt').read_text())
         for case, calls in (
             ('missing', ()),
             ('partial', (self.file_read(code, [1]),)),
