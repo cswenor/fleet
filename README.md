@@ -1288,6 +1288,8 @@ Short-name tags cannot shadow the exact main tracking ref; if it is missing or
 ambiguous, launch refuses. No stash, reset or clean is used.
 The prepared branch is recorded in the launch receipt and builder prompt;
 `thread open` refuses a different actual branch for that primary launch.
+In every publication mode, the prompt tells builders to report each acceptance
+point with proof from the exact build they tested or say why it was not done.
 Only the leading task ref in a branch claims ownership; task refs mentioned in
 the title slug do not assign those other tasks.
 Launch re-reads Pad state/dependencies and ownership under the shared launcher

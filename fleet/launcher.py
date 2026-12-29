@@ -1371,6 +1371,9 @@ Prepared task branch: {branch}. Publish this task from this branch.
 {untracked_notice}
 {preserved_notice}Run pad --workspace {shlex.quote(c['pad_workspace'])} item show {ref}; read all handoff comments and continue the exact task.
 Never create extra git worktrees. {publish_instruction}
+
+Evidence: report only what you ran and saw in this session. Go through every acceptance point of the brief by name: done, with its proof, or 'not done' with the reason; if something was not possible, give the command you tried and its error. Saying 'not done' is always fine; filling the gap is not. A proof the brief asks for and that is missing means not ready, not ready with a caveat; passing CI or review does not replace it. 'Fixed' needs the changed lines or a test that failed before the change and passes now. Never present copied, renamed or older files, pictures or results as new evidence. For each proof name the exact commit or build it was made with, and check that it is the one under test.
+
 Open the durable task thread before working: {thread_command}
 {log_instructions}Never bind this builder terminal to an orchestration Run. Keep terminal identity for thread replies and inbox delivery.
 Use the following durable command only for ordinary progress/PARK reports, not decisions or FRESH-READY; never use terminal input:
