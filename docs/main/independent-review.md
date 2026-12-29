@@ -30,8 +30,9 @@ JSONL; no separate `review-receipt.json` is written. A review from the old
 hand-run recipe does not qualify after the target adopts this procedure.
 
 Main checks the packet using the pinned checker before accepting a verdict
-or considering a [Fleet waiver](auto-merge.md#fleet-main-waiver). Exit 0
-verifies `PASS` or `BASELINE-ONLY`; exit 3 verifies a blocking `WITHHOLD`.
+or considering a [Fleet waiver](auto-merge.md#fleet-main-waiver), passing
+`REVIEW_DIR`, `PR_NUMBER`, `REVIEW_REPO` and `REVIEW_TARGET_BRANCH` from Main's
+own config and requested PR, never from the packet. Exit 0 verifies `PASS` or `BASELINE-ONLY`; exit 3 verifies a blocking `WITHHOLD`.
 Main matches the printed context to the current brief, checks the findings,
 and uses the head-file list and failed calls to look for evidence gaps.
 The checker does not judge findings or authorize publication. Do not copy

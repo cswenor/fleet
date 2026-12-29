@@ -365,8 +365,8 @@ exit "${FAKE_REVIEW_EXIT:-0}"
         self.assertTrue(directory.name.startswith(f'fleet-review-{repo_slug}-pr1-{self.head}.'), directory.name)
         return directory
 
-    def check(self, directory, **changes):
-        return self.invoke(self.consumer / CHECK_REVIEW, directory, **changes)
+    def check(self, directory, number='1', repo='owner/project', branch='main', **changes):
+        return self.invoke(self.consumer / CHECK_REVIEW, directory, number, repo, branch, **changes)
 
     def assert_refused(self, result, reason):
         self.assertEqual(result.returncode, 1, result.stdout)
@@ -431,6 +431,41 @@ exit "${FAKE_REVIEW_EXIT:-0}"
         review_input['sha256']['prompt.txt'] = hashlib.sha256(prompt.read_bytes()).hexdigest()
         (directory / 'review-input.json').write_text(json.dumps(review_input))
         self.assert_refused(self.check(directory), 'prompt differs from the pinned template')
+
+    def test_checker_requires_main_supplied_coordinates(self):
+        self.prepare()
+        directory = self.packet()
+        for args, reason in (
+            ((), 'usage: bash check-review.sh DIR PR_NUMBER OWNER/REPO TARGET_BRANCH'),
+            (('2', 'owner/project', 'main'), 'review packet PR number differs'),
+            (('1', 'other/project', 'main'), 'review packet repository differs'),
+            (('1', 'owner/project', 'release'), 'review packet target branch differs'),
+        ):
+            with self.subTest(args=args):
+                result = self.invoke(self.consumer / CHECK_REVIEW, directory, *args)
+                self.assert_refused(result, reason)
+
+    def test_checker_rejects_packet_selected_branch_before_sourcing_target_runner(self):
+        marker_old = self.scratch / 'old-runner-marker'
+        marker_new = self.scratch / 'new-runner-marker'
+        runner = self.consumer / RUN_REVIEW
+        runner.write_text(runner.read_text() + '\ntest -z "${MARKER_OLD:-}" || : > "$MARKER_OLD"\n')
+        self.prepare()
+        self.git('switch', '-q', 'main')
+        self.git('switch', '-qc', 'release')
+        runner.write_text(runner.read_text() + '\ntest -z "${MARKER_NEW:-}" || : > "$MARKER_NEW"\n')
+        self.git('add', str(RUN_REVIEW))
+        self.git('commit', '-qm', 'changed target runner')
+        self.git('switch', '-q', 'change')
+        env = {'MARKER_OLD': str(marker_old), 'MARKER_NEW': str(marker_new)}
+        refused = self.check(self.packet(), branch='release', **env)
+        self.assert_refused(refused, 'review packet target branch differs')
+        self.assertFalse(marker_old.exists())
+        self.assertFalse(marker_new.exists())
+        checked = self.check(self.packet(), **env)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertTrue(marker_old.exists())
+        self.assertFalse(marker_new.exists())
 
     def test_exact_run_in_consumer_and_stale_target(self):
         self.prepare()

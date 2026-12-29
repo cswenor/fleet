@@ -58,7 +58,7 @@ available. If the head is missing locally, fetch the PR from the verified
 GitHub.com repository before checking.
 
 ```bash
-bash "$review_tools/check-review.sh" "$REVIEW_DIR"
+bash "$review_tools/check-review.sh" "$REVIEW_DIR" "$PR_NUMBER" "$REVIEW_REPO" "$REVIEW_TARGET_BRANCH"
 ```
 
 Require exit zero, an eligible verdict, and matching PR, target, head and

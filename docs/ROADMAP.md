@@ -940,7 +940,8 @@ Project config updates and consumer resync are Main-owned.
 **TASK-708 (2026-12-29):** Review packets embed the full pinned policy in the
 prompt and list exact raw line ranges for the patch and required skill files;
 the checker verifies those reads while keeping verdict eligibility in the pinned
-project policy.
+project policy. Main supplies the review directory, PR, repository and target
+branch explicitly to the checker.
 
 **TASK-299 / TASK-300:** `watch-pr` reports supersession instead of a stale
 retryable outcome, including after a GitHub error. An event committed by the
