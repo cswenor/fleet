@@ -313,10 +313,14 @@ def _cleanup_after_deploy(c, github, context, pin, outgoing):
         return {'skipped': 'outgoing deployment image could not be established'}
     from .review_bot_status import status
     try:
-        healthy = status(c, github=github)['healthy']
+        observed = status(c, github=github)
     except HTTPException:
         return {'skipped': 'review-bot status is unavailable'}
-    if not healthy:
+    gap = observed.get('advisory_gap')
+    if gap:
+        reason = gap.get('reason', 'advisory status is incomplete') if isinstance(gap, dict) else str(gap)
+        return {'skipped': 'review-bot image cleanup skipped: ' + reason}
+    if not observed['healthy']:
         return {'skipped': 'review-bot status is not healthy'}
     try:
         return _prune_images(context, pin, outgoing=outgoing)

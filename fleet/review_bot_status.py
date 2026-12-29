@@ -112,7 +112,8 @@ def status(c, *, github=None):
     validate(c)
     bot = c.get('review_bot', {})
     result = {'operation': 'status', 'healthy': False, 'pin_verified': False,
-              'containers': None, 'health': None, 'installations': {}, 'deliveries': None, 'blockers': []}
+              'containers': None, 'health': None, 'installations': {}, 'deliveries': None,
+              'blockers': [], 'advisory_gap': None}
     result['expected_source'] = bot.get('source')
     result['extra_permissions'] = {
         role: bot.get('apps', {}).get(role, {}).get('extra_permissions', {})
@@ -226,6 +227,7 @@ def status(c, *, github=None):
         action = _hold_label(github or GitHub.owner(), root, name)
     except (ValueError, HTTPException):
         action = 'unknown'
+        result['advisory_gap'] = {'field': 'hold_label', 'reason': 'hold label lookup failed'}
     label_state = 'missing' if action == 'create' else 'present' if action == 'keep' else action
     result['hold_label'] = {'name': name, 'state': label_state,
                             'observed_at': datetime.now(timezone.utc).isoformat()}

@@ -224,6 +224,9 @@ class StatusTests(unittest.TestCase):
                 self.assertTrue(result['healthy'])
                 self.assertEqual(result['blockers'], [])
                 self.assertEqual(result.get('warnings', []), expected)
+                expected_gap = None if state != 'unknown' else {
+                    'field': 'hold_label', 'reason': 'hold label lookup failed'}
+                self.assertEqual(result['advisory_gap'], expected_gap)
                 self.assertEqual(owner.request.call_args_list, [
                     call('GET', '/repos/example/project'),
                     call('GET', '/repos/example/project/labels/do%20not%20merge'),
