@@ -254,16 +254,16 @@ cmp -s "$scratch/target-policy.md" "$dir/target-policy.md" || refuse 'target-pol
 review_diff "$scratch" > "$scratch/diff.patch"
 cmp -s "$scratch/diff.patch" "$dir/diff.patch" || refuse 'diff.patch differs from the pinned target-to-head patch.'
 review_context
-review_prompt > "$scratch/prompt.txt"
+# Enforce the inventory that was shown, even if a listed file disappears.
+skill_inventory=$(review_host_skills)
+review_prompt "$skill_inventory" > "$scratch/prompt.txt"
 cmp -s "$scratch/prompt.txt" "$dir/prompt.txt" || refuse 'prompt differs from the pinned template and its marked context.'
-
-# Both listed skills are required, even when only source changes.
 skills=()
 while IFS= read -r line; do
   case $line in
     'code-review: '*|'intended-vs-implemented: '*) skills+=("${line#*: }") ;;
   esac
-done <<< "$(review_host_skills)"
+done <<< "$skill_inventory"
 
 printf '%s\n' 'Builder context:'
 sed 's/^/| /' "$dir/context.txt"

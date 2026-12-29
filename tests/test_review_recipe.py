@@ -783,6 +783,23 @@ exit "${FAKE_REVIEW_EXIT:-0}"
         self.assertEqual(checked.returncode, 0, checked.stderr)
         self.assertEqual(checked.stdout.splitlines()[-1], 'PASS')
 
+    def test_listed_contract_skill_removed_after_prompt_check_still_refuses(self):
+        self.prepare(source_only=True)
+        code, contract = self.host_skills()
+        directory = self.packet()
+        log = directory / 'session/reviewer.jsonl'
+        self.write_session(log, log.read_text().splitlines(), self.file_read(code, [1, 2]))
+        real_cmp = shlex.quote(shutil.which('cmp'))
+        self.executable('cmp', f'''
+{real_cmp} "$@" || exit $?
+if [ "$#" = 3 ] && [ "${{2##*/}}" = prompt.txt ] && [ "${{3##*/}}" = prompt.txt ]; then
+  rm -- {shlex.quote(str(contract))}
+fi
+''')
+        checked = self.check(directory)
+        self.assertFalse(contract.exists(), 'fixture must remove the skill after prompt comparison')
+        self.assert_refused(checked, f'could not compare shown lines of {contract}')
+
     def test_docs_change_requires_both_listed_skills(self):
         self.prepare(head_changes={'docs/guide.md': 'Changed contract.\n'})
         code, contract = self.host_skills()
