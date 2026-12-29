@@ -78,6 +78,10 @@ coverage, findings and exact-head CI. The binary-summary list shows both
 patch labels (`/dev/null` for an absent side). Distinguish real binaries
 from text: verify deleted text on the pinned base and require a text diff
 for other text changes. A summary or failed call alone does not refuse.
+The other-runs list shows sibling folders for the same repo, PR and head with
+directory modification time (UTC), exit state and any readable verdict. It cannot
+see runs on other hosts, under other temporary directories, or in deleted folders.
+Retry the same review on the same head only if it ended without a verdict, and tell Main.
 The overlay and tool flags disable discovery, fallback, advisors and delegation;
 they are not an OS sandbox. Do not resume or override the run. A changed brief
 requires fresh review even without a new head.

@@ -373,6 +373,7 @@ exit "${FAKE_REVIEW_EXIT:-0}"
         self.assertTrue(checked.stdout.startswith('Builder context:\n| Project invariants and non-goals.\n| \n'))
         self.assertIn('Pinned head files read (including grep matches):\nchange.txt\n', checked.stdout)
         self.assertIn('(no host skills listed)', checked.stdout)
+        self.assertIn('Other review runs of this head on this host:\n(none)\n', checked.stdout)
         self.assertIn('Main still checks by hand:', checked.stdout)
         self.assertEqual(checked.stdout.splitlines()[-1], 'PASS')
         review_input = json.loads((directory / 'review-input.json').read_text())
@@ -422,6 +423,43 @@ exit "${FAKE_REVIEW_EXIT:-0}"
         self.assertEqual(checked.returncode, 0, checked.stderr)
         self.assertIn('Binary summaries in diff.patch (old and new paths):\n(none)\n', checked.stdout)
         self.assertEqual(checked.stdout.splitlines()[-1], 'PASS')
+
+    def test_sibling_runs_report_exit_and_verdict_without_overriding_selected_pass(self):
+        self.prepare()
+        directory = self.packet()
+        prefix = directory.name.rsplit('.', 1)[0]
+        session = (directory / 'session/reviewer.jsonl').read_text()
+        for name, exit_code, log in (
+            (f'{prefix}.unfinished', None, None),
+            (f'{prefix}.withhold', '0\n', session.replace('"text":"PASS"', '"text":"WITHHOLD"')),
+            (f'{prefix}.damaged', '17\n', session + '{\n'),
+            (f'{prefix.replace("-pr1-", "-pr2-")}.other-pr', '0\n', session),
+            (f'{prefix.replace(self.head, self.target)}.other-head', '0\n', session),
+        ):
+            other = directory.with_name(name)
+            other.mkdir()
+            if exit_code is not None:
+                (other / 'reviewer-exit').write_text(exit_code)
+            if log is not None:
+                (other / 'session').mkdir()
+                (other / 'session/reviewer.jsonl').write_text(log)
+            os.utime(other, (1735689600, 1735689600))
+        checked = self.check(directory)
+        self.assertEqual(0, checked.returncode, checked.stderr)
+        self.assertEqual('PASS', checked.stdout.splitlines()[-1])
+        heading = 'Other review runs of this head on this host:\n'
+        self.assertIn(heading, checked.stdout)
+        rows = [line.split(' | ', 3) for line in checked.stdout.split(heading)[1].split('\n\n')[0].splitlines()]
+        self.assertCountEqual(
+            [(path, state, verdict) for path, _, state, verdict in rows],
+            [(f'| {prefix}.{suffix}', state, verdict) for suffix, state, verdict in (
+                ('unfinished', 'unfinished', 'no verdict'),
+                ('withhold', 'exit 0', 'WITHHOLD'),
+                ('damaged', 'exit 17', 'verdict not readable'),
+            )],
+        )
+        for _, stamp, _, _ in rows:
+            self.assertTrue(stamp.startswith('2025-01-01 00:00:00'), stamp)
 
     def test_wrong_origin_rewrite_or_unauthorized_pr_stops_before_fetch(self):
         self.prepare()

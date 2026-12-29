@@ -39,6 +39,46 @@ binary_summaries() {
   ' "$1"
 }
 
+verdict_filter='
+  def text: [.content[] | select(.type == "text") | .text] | join("");
+  def review_verdict:
+    if .role == "assistant" and .stopReason == "stop" then
+      (text | split("\n") | map(gsub("^[[:space:]]+|[[:space:]]+$"; "")) | map(select(length > 0))) as $lines
+      | [$lines[] | select(. == "PASS" or . == "BASELINE-ONLY" or . == "WITHHOLD")] as $verdicts
+      | if ($verdicts | length) == 1 and $lines[-1] == $verdicts[0] then $verdicts[0] else null end
+    else null end;'
+
+# Sibling packets are diagnostic only. Do not validate their inputs or let a
+# missing or interrupted run prevent verification of the selected packet.
+other_review_runs() {
+  local other stamp exit_state code verdict found= logs=()
+  for other in "${dir%/*}/$packet_prefix"*; do
+    [[ $other != "$dir" && -d $other && ! -L $other ]] || continue
+    found=yes
+    stamp=$(TZ=UTC0 stat -c '%y' -- "$other" 2>/dev/null ||
+      TZ=UTC0 stat -f '%Sm' -t '%Y-%m-%d %H:%M:%S UTC' "$other" 2>/dev/null) || stamp='time not readable'
+    exit_state=unfinished
+    if [[ -f $other/reviewer-exit && ! -L $other/reviewer-exit ]]; then
+      if code=$(cat "$other/reviewer-exit" 2>/dev/null) && [[ $code =~ ^[0-9]+$ ]]; then
+        exit_state="exit $code"
+      else
+        exit_state='exit not readable'
+      fi
+    fi
+    verdict='no verdict'
+    logs=("$other"/session/*.jsonl)
+    if [[ ! -L $other/session && ${#logs[@]} == 1 && -f ${logs[0]} && ! -L ${logs[0]} ]]; then
+      verdict=$(jq -nr "$verdict_filter"'
+        reduce inputs as $event (null; if $event.type == "message" then $event.message else . end)
+        | review_verdict // "no verdict"' "${logs[0]}" 2>/dev/null) || verdict='verdict not readable'
+    elif [[ $exit_state != unfinished || ${#logs[@]} != 0 ]]; then
+      verdict='verdict not readable'
+    fi
+    printf '| %q | %s | %s | %s\n' "${other##*/}" "$stamp" "$exit_state" "$verdict"
+  done
+  if [[ -z $found ]]; then printf '%s\n' '(none)'; fi
+}
+
 # Count and match actual successful reads, not claims in the final answer.
 session_evidence() {
   local log=$1 legacy=$2 path count counts
@@ -51,12 +91,11 @@ session_evidence() {
   counts=$(jq -n --args '
     $ARGS.positional as $a | reduce range(0; $a | length; 2) as $i
       ({}; .[$a[$i]] = ($a[$i+1] | tonumber))' -- "${entries[@]}") || return 1
-  jq -n --arg dir "$dir" --argjson counts "$counts" --argjson legacy "$legacy" '
+  jq -n --arg dir "$dir" --argjson counts "$counts" --argjson legacy "$legacy" "$verdict_filter"'
     def read_lines($count; $allow_normal):
       select(.totalLines == $count and (.meta.truncation.partialLine | not)
         and (.raw == true or $allow_normal))
       | .displayContent.lineNumbers[]? | select(type == "number" and . % 1 == 0 and . >= 1 and . <= $count);
-    def text: [.content[] | select(.type == "text") | .text] | join("");
     def head_file:
       select(startswith($dir + "/tree/")) | ltrimstr($dir + "/tree/")
       | select(length > 0 and (split("/") | all(. != "..")));
@@ -108,11 +147,7 @@ session_evidence() {
     | .patch_complete = .complete[$dir + "/diff.patch"]
     | .policy_complete = .complete[$dir + "/target-policy.md"]
     | .head_files |= keys
-    | .verdict = (if .last.role == "assistant" and .last.stopReason == "stop" then
-        (.last | text | split("\n") | map(gsub("^[[:space:]]+|[[:space:]]+$"; "")) | map(select(length > 0))) as $lines
-        | [$lines[] | select(. == "PASS" or . == "BASELINE-ONLY" or . == "WITHHOLD")] as $verdicts
-        | if ($verdicts | length) == 1 and $lines[-1] == $verdicts[0] then $verdicts[0] else null end
-      else null end)
+    | .verdict = (.last | review_verdict)
     | del(.last, .pending, .lines)' "$log"
 }
 
@@ -178,7 +213,8 @@ source "$scratch/run-review.sh"
 
 live_head=$(review_pr)
 [[ $live_head == "$head" ]] || refuse 'live PR head changed.'
-[[ ${dir##*/} == "fleet-review-${repo//\//+}-pr$number-$head."* ]] || refuse 'review directory does not match the recorded repository, PR and head.'
+packet_prefix="fleet-review-${repo//\//+}-pr$number-$head."
+[[ ${dir##*/} == "$packet_prefix"* ]] || refuse 'review directory does not match the recorded repository, PR and head.'
 
 for file in run-review.sh prompt.txt context.txt diff.patch target-policy.md review.yml; do
   [[ -f $dir/$file ]] || refuse "$file is missing."
@@ -244,6 +280,8 @@ printf '\n%s\n' 'Failed tool calls (tool, target, first error line):'
 jq -r 'if (.failures | length) == 0 then "(none)" else .failures[] | @tsv end' <<< "$evidence"
 printf '\n%s\n' 'Binary summaries in diff.patch (old and new paths):'
 binary_summaries "$dir/diff.patch"
+printf '\n%s\n' 'Other review runs of this head on this host:'
+other_review_runs
 jq -e '.sessions == 1 and (.id | strings | length > 0)' <<< "$evidence" >/dev/null || refuse 'expected exactly one session header and ID.'
 jq -e '.users == 1' <<< "$evidence" >/dev/null || refuse 'expected exactly one reviewer user message.'
 jq -rj .prompt <<< "$evidence" > "$scratch/user-prompt"
@@ -272,6 +310,7 @@ printf '%s\n' \
   '- Each binary summary is non-text, has a pinned base-to-head text diff, or is a text deletion verified in full on the pinned base.' \
   '- Changed docs, policy and contracts match enforcement, with citations to both sides.' \
   '- Findings, baseline attribution, prior resolutions and verdict eligibility match the pinned policy.' \
+  '- Every other run is explained; retry the same review only after a run ended without a verdict, not after WITHHOLD.' \
   '- Required CI is green on this exact head; separate publication gates still apply.'
 if [[ $verdict == WITHHOLD ]]; then
   printf '%s\n' 'The review is genuine and blocks publication.'
