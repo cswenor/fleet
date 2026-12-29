@@ -185,10 +185,12 @@ class RestartTests(unittest.TestCase):
                         'or not done with reason, command tried and error; add one line for anything replaced, removed or '
                         'repeated (tests/review runs).'
                     )
-                    self.assertEqual(text.count(guidance), 2)
+                    self.assertEqual(text.count(guidance), 1)
                     self.assertIn('thread report TASK-123 --kind release_ready|review_request|ci_failed|result '
                                   '--pr N --head FULL_SHA "ONE LINE PER ACCEPTANCE POINT"', text)
-                    self.assertIn('thread result REF --body "ONE LINE PER ACCEPTANCE POINT"', text)
+                    self.assertIn('thread result TASK-123 --body "ONE LINE PER ACCEPTANCE POINT"', text)
+                    self.assertIn('Use --body with the same one line per acceptance point.', text)
+                    self.assertNotIn('thread result REF --body', text)
 
     def test_publication_prompt_uses_configured_review_verdicts(self):
         path = Path(self.directory.name) / 'fleet.yml'
