@@ -142,12 +142,6 @@ review_host_skills() (
     file="$folder/SKILL.md"
     [[ ! -L $folder && -f $file && -r $file && ! -L $file ]] || continue
     printf '\n%s: %s' "$skill" "$file"
-    if [[ $skill == code-review && -d $folder/references && ! -L $folder/references ]]; then
-      for ref in "$folder"/references/*.md; do
-        [[ -f $ref && -r $ref && ! -L $ref ]] || continue
-        printf '\ncode-review reference: %s' "$ref"
-      done
-    fi
   done
 )
 
