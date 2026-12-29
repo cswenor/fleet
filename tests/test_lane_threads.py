@@ -704,7 +704,7 @@ class LaneThreadTests(unittest.TestCase):
     def park(self, note='resume'):
         return self.thread('parked', resume_note=note)
 
-    def invoke_cli(self, *args, error=None):
+    def invoke_cli(self, *args, error=None, expected_stderr=None):
         stdout, stderr = StringIO(), StringIO()
         with (patch('fleet.config.load', return_value=self.c),
               patch.object(sys, 'argv', ['fleet', *args]),
@@ -714,6 +714,8 @@ class LaneThreadTests(unittest.TestCase):
         if error:
             self.assertIn(error, stderr.getvalue())
             return
+        if expected_stderr is not None:
+            self.assertEqual(stderr.getvalue(), expected_stderr)
         return json.loads(stdout.getvalue())
 
     def test_absent_remote_parks_and_retires_at_recorded_base_via_cli(self):
@@ -1103,6 +1105,88 @@ class LaneThreadTests(unittest.TestCase):
         inventory.assert_not_called()
         self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
         self.assertEqual(len(self.delivered), 1)
+
+    def answer_oid_probe(self, question):
+        reply = {'id': 'msg_probe_answer', 'thread_id': question['thread_id'], 'body': 'Proceed',
+                 'from_handle': 'main', 'to_handle': 'pane', 'type': 'status',
+                 'run_id': self.c['coordinator']['run'], 'subject': 'Re: ' + question['subject']}
+        self.native.side_effect = [{'messages': [reply], 'count': 1}]
+        self.assertEqual(self.thread('wait', timeout=1)['reply'], reply)
+        self.native.side_effect = self.send
+
+    def test_cli_sends_unknown_object_note_once_per_body(self):
+        subprocess.run(['git', 'init', '-q', self.slot], check=True)
+        subprocess.run(['git', '-c', 'user.name=Fleet Test', '-c', 'user.email=test@example.com',
+                        'commit', '-q', '--allow-empty', '-m', 'known'], cwd=self.slot, check=True)
+        known = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=self.slot, text=True).strip()
+        blob = subprocess.check_output(['git', 'hash-object', '-w', '--stdin'], input='object not a commit',
+                                       cwd=self.slot, text=True).strip()
+        unknown = '1234567890abcdef1234567890abcdef12345678'
+        self.thread('open')
+        self.branch.return_value = known + '\n'
+        body = (f'Known: {known} {blob}\nUnknown: {unknown} ({unknown})\nShort: {unknown[:10]}\n'
+                f'Uppercase: {unknown.upper()}\nLong: {unknown}{"a" * 24}\n')
+        wire = body + "Fleet: not found in the lane's repository: 1234567890abcdef1234567890abcdef12345678"
+        stderr = ("Fleet: not found in the lane's repository: 1234567890abcdef1234567890abcdef12345678\n"
+                  'Copy the value from the command that reads it, or name the repository it belongs to.\n')
+        for command, args in (
+            ('question', ('--body', body)),
+            ('report', ('--kind', 'ci_failed', '--pr', '42', '--head', known, body)),
+            ('result', ('--body', body)),
+        ):
+            with self.subTest(command=command):
+                with patch.object(subprocess, 'run', wraps=subprocess.run) as git:
+                    receipt = self.invoke_cli('thread', command, 'TASK-1', *args, expected_stderr=stderr)
+                self.assertEqual(self.delivered[-1]['--body'], wire)
+                batch, = git.call_args_list
+                self.assertIn('--batch-check', batch.args[0])
+                self.assertCountEqual(batch.kwargs['input'].splitlines(), [known, blob, unknown])
+                if command != 'result':
+                    self.answer_oid_probe(receipt)
+
+    def test_cli_sends_original_body_for_known_object_or_git_failure(self):
+        subprocess.run(['git', 'init', '-q', self.slot], check=True)
+        known = subprocess.check_output(['git', 'hash-object', '-w', '--stdin'], input='known',
+                                        cwd=self.slot, text=True).strip()
+        other = Path(self.slot) / 'foreign'
+        subprocess.run(['git', 'init', '-q', str(other)], check=True)
+        self.thread('open')
+        body = f'Known: {known}'
+        with patch.dict(os.environ, {'GIT_DIR': str(other / '.git')}):
+            question = self.invoke_cli('thread', 'question', 'TASK-1', '--body', body, expected_stderr='')
+        self.assertEqual(self.delivered[-1]['--body'], body)
+        self.answer_oid_probe(question)
+
+        body = 'Git unavailable: 1234567890abcdef1234567890abcdef12345678'
+        subprocess.run(['git', 'config', 'core.repositoryformatversion', '999'], cwd=self.slot, check=True)
+        with patch.object(subprocess, 'run', wraps=subprocess.run) as git:
+            self.invoke_cli('thread', 'result', 'TASK-1', '--body', body, expected_stderr='')
+        git.assert_called_once()
+        self.assertEqual(self.delivered[-1]['--body'], body)
+
+    def test_result_notes_at_most_ten_and_recovers_the_exact_native_body(self):
+        subprocess.run(['git', 'init', '-q', self.slot], check=True)
+        values = [f'{n + 100:040x}' for n in range(12)]
+        body = 'Report: ' + ' '.join(values)
+        wire = body + (
+            "\nFleet: not found in the lane's repository: "
+            "0000000000000000000000000000000000000064, 0000000000000000000000000000000000000065, "
+            "0000000000000000000000000000000000000066, 0000000000000000000000000000000000000067, "
+            "0000000000000000000000000000000000000068, 0000000000000000000000000000000000000069, "
+            "000000000000000000000000000000000000006a, 000000000000000000000000000000000000006b, "
+            "000000000000000000000000000000000000006c, 000000000000000000000000000000000000006d"
+        )
+        self.thread('open')
+        with redirect_stderr(StringIO()) as stderr:
+            self.cut_off_send(lambda: self.thread('result', body=body))
+        self.assertIn(values[-1], stderr.getvalue())
+        self.run_history(dict(self.native_history_row(), body=wire))
+        with patch.object(lane_threads, '_sender_stopped'):
+            self.assertEqual(self.reconcile_result()['message_id'], 'msg_original')
+        self.native.side_effect = AssertionError('settled result must not resend')
+        with redirect_stderr(StringIO()) as stderr:
+            self.assertTrue(self.thread('result', body=body)['settled'])
+        self.assertEqual(stderr.getvalue(), '')
 
     def test_question_fences_settlement_and_uses_only_exact_nonconsuming_reply(self):
         self.thread('open')

@@ -12,7 +12,7 @@ import time
 from uuid import uuid4
 import yaml
 from . import dispatcher, health, lanelog, legacy_pad, publication as publication_guard, snapshot, state
-from .commands import CommandError, gh, git_has_promisor_remote, git_is_ancestor, orca, run
+from .commands import CommandError, gh, git_has_promisor_remote, git_is_ancestor, orca, ordinary_git_env, run
 from .config import model_allowed
 from .mailbox import terminal_send_with_receipt
 from .service_env import (LOADER_ENV_KEYS, builder_environment, check_saved_resets, pin_executable,
@@ -502,11 +502,6 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
     return destination
 
 
-def _ordinary_git_env():
-    return {key: value for key, value in os.environ.items()
-            if not key.startswith('GIT_') and key != 'SSH_ASKPASS'}
-
-
 def _require_clean_tracked(slot, env, *status_args):
     if run(['git', 'status', '--porcelain', '--untracked-files=no', *status_args], slot, env=env).strip():
         raise ValueError('launch withheld: slot has uncommitted tracked work')
@@ -566,7 +561,7 @@ def _check_lane_git_paths(slot, env):
 
 
 def _check_prepared_ordinary_checkout(slot, branch, *, keep_uncommitted):
-    env = _ordinary_git_env()
+    env = ordinary_git_env()
     _check_lane_git_paths(slot, env)
     if run(['git', 'branch', '--show-current'], slot, env=env).removesuffix('\n') != branch:
         raise ValueError(f'launch withheld: prepared checkout no longer has expected branch {branch}')
@@ -577,7 +572,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
                     next_piece_branch=None, next_piece_candidates=(), resume_branch=None,
                     merged_piece=None, abandoned=None):
     """Return branch, inventory (selected proof on dry run), next-piece repo ID, and verified base."""
-    env = _ordinary_git_env()
+    env = ordinary_git_env()
 
     def git(*args, **kwargs):
         return run(['git', *args], slot, env=env, **kwargs)
@@ -1376,7 +1371,7 @@ Prepared task branch: {branch}. Publish this task from this branch.
 {preserved_notice}Run pad --workspace {shlex.quote(c['pad_workspace'])} item show {ref}; read all handoff comments and continue the exact task.
 Never create extra git worktrees. {publish_instruction}
 
-Evidence: report only what you ran and saw in this session. Go through every acceptance point of the brief by name: done, with its proof, or 'not done' with the reason; if something was not possible, give the command you tried and its error. Saying 'not done' is always fine; filling the gap is not. A proof the brief asks for and that is missing means not ready, not ready with a caveat; passing CI or review does not replace it. 'Fixed' requires reporting both results of a test or command run against the code that had the fault (not just a new helper), showing the fault before the change and passing afterward; if that's impossible, report 'fixed, not proved' with the reason and the changed lines. Never present copied, renamed or older files, pictures or results as new evidence. For each proof name the exact commit or build it was made with, and check that it is the one under test. Only cite session, Run, and message numbers shown in a file or command output; claim a check by Main or anyone else only when the message stating it is present. After context compaction, earlier tool results are gone even if a summary or files marked Read remain. Reopen the Pad brief, files, and numeric evidence before using or reporting them. Whenever text must match exactly, copy it by command, not from memory, and compare it with the source. In tests, keep the expected value literal, not computed from the copy.
+Evidence: report only what you ran and saw in this session. Go through every acceptance point of the brief by name: done, with its proof, or 'not done' with the reason; if something was not possible, give the command you tried and its error. Saying 'not done' is always fine; filling the gap is not. A proof the brief asks for and that is missing means not ready, not ready with a caveat; passing CI or review does not replace it. 'Fixed' requires reporting both results of a test or command run against the code that had the fault (not just a new helper), showing the fault before the change and passing afterward; if that's impossible, report 'fixed, not proved' with the reason and the changed lines. Never present copied, renamed or older files, pictures or results as new evidence. For each proof name the exact commit or build it was made with, and check that it is the one under test. Copy full commit and digest values, and session, Run and message numbers, only from the command output that reads them. Claim a check by Main or anyone else only when the message stating it is present. After context compaction, earlier tool results are gone even if a summary or files marked Read remain. Reopen the Pad brief, files, and numeric evidence before using or reporting them. Whenever text must match exactly, copy it by command, not from memory, and compare it with the source. In tests, keep the expected value literal, not computed from the copy.
 
 Open the durable task thread before working: {thread_command}
 {log_instructions}Never bind this builder terminal to an orchestration Run. Keep terminal identity for thread replies and inbox delivery.
@@ -1533,7 +1528,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             native = health.collect(c)
             if _exact_tree(native, chosen)['id'] != w['id']:
                 raise ValueError('slot worktree identity changed during preparation; launch withheld')
-            prepared_head = (run(['git', 'rev-parse', 'HEAD'], chosen, env=_ordinary_git_env()).strip()
+            prepared_head = (run(['git', 'rev-parse', 'HEAD'], chosen, env=ordinary_git_env()).strip()
                              if park is not None and park.get('parked_head') else None)
             outcome = _dispatch_logged(c, log, w, native, ref, nonce, session_id, argv,
                                        session_dir, executable_id, command, item, repo_id,
