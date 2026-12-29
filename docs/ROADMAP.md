@@ -141,6 +141,13 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-703:** The [pinned review recipe](../.omp/skills/fleet/references/review-and-publication.md#run-and-check-independent-review)
+uses fixed Git diff settings, requires both listed skills for every review and
+reports opened files separately from grep-only matches. Sibling runs match
+repository names regardless of case. The [builder brief](../.omp/skills/fleet/SKILL.md#brief-propose-launch)
+keeps one numbered set of acceptance checks. Publication gates and consumer
+rollout are unchanged.
+
 **TASK-705:** [Log-mode task threads](main/task-threads.md#builder-task-threads)
 explain how to get a native reply when Main already answered in a separate
 message. A separate message still does not resolve a pending decision.

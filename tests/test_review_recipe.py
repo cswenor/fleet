@@ -263,8 +263,10 @@ test "$1" = git@github.com && test "$2" = "git-upload-pack '/owner/project.git'"
 exec git upload-pack "$REVIEW_SOURCE"
 ''')
         self.executable('gh', '''
-test "$GH_HOST/$*" = 'github.com/pr view 1 --repo github.com/owner/project --json url,baseRefName,headRefOid' ||
-  exit 99
+case "$GH_HOST/$*" in
+  'github.com/pr view 1 --repo github.com/'[oO][wW][nN][eE][rR]/[pP][rR][oO][jJ][eE][cC][tT]' --json url,baseRefName,headRefOid') ;;
+  *) exit 99 ;;
+esac
 if [ -n "$RETARGET_ORIGIN" ]; then git remote set-url origin "$RETARGET_ORIGIN"; fi
 printf '%s\n' "$LIVE_PR"
 ''')
@@ -277,9 +279,9 @@ for prompt do :; done
   echo '{"type":"model_change","model":"openai-codex/gpt-6.2-sol","resolvedModelIsFallback":false}'
   echo '{"type":"thinking_level_change","thinkingLevel":"medium"}'
   jq -nc --arg prompt "$prompt" '{type:"message",message:{role:"user",content:[{type:"text",text:$prompt}]}}'
-  for file in diff.patch target-policy.md tree/change.txt; do
+  for file in diff.patch target-policy.md "${FAKE_HEAD_FILE:-tree/change.txt}"; do
     test "$file" != diff.patch || test "${OMIT_PATCH_READ:-}" != yes || continue
-    test "$file" != tree/change.txt || test "${OMIT_HEAD_READ:-}" != yes || continue
+    test "$file" != "${FAKE_HEAD_FILE:-tree/change.txt}" || test "${OMIT_HEAD_READ:-}" != yes || continue
     count=$(awk 'END {print NR}' "$file")
     jq -nc --arg path "$PWD/$file" --arg id "$file" --argjson raw "${FAKE_READ_RAW:-true}" '
       {type:"message",message:{role:"assistant",content:[{type:"toolCall",id:$id,name:"read",
@@ -320,7 +322,7 @@ exit "${FAKE_REVIEW_EXIT:-0}"
         self.git('commit', '-qm', 'change')
         return self.git('rev-parse', 'HEAD')
 
-    def prepare(self, target_changes=None, head_changes=None):
+    def prepare(self, target_changes=None, head_changes=None, *, source_only=False):
         target_files = {
             '.gitattributes': 'late.bin -diff\n',
             'late.bin': b'payload\n' * 1024 + b'\0before\n',
@@ -329,11 +331,16 @@ exit "${FAKE_REVIEW_EXIT:-0}"
         }
         self.target = self.commit(target_files | (target_changes or {}))
         self.git('switch', '-qc', 'change')
-        self.head = self.commit({
-            '.gitattributes': '* -diff\n',
-            'late.bin': b'payload\n' * 1024 + b'\0after\n',
-            'change.txt': 'candidate change\n',
-        } | (head_changes or {}))
+        if source_only:
+            changed = {'app.py': 'print("candidate change")\n'}
+            self.env['FAKE_HEAD_FILE'] = 'tree/app.py'
+        else:
+            changed = {
+                '.gitattributes': '* -diff\n',
+                'late.bin': b'payload\n' * 1024 + b'\0after\n',
+                'change.txt': 'candidate change\n',
+            }
+        self.head = self.commit(changed | (head_changes or {}))
         self.pr = {'url': 'https://github.com/owner/project/pull/1', 'baseRefName': 'main',
                    'baseRefOid': self.target, 'headRefOid': self.head}
         self.env['LIVE_PR'] = json.dumps(self.pr)
@@ -344,16 +351,16 @@ exit "${FAKE_REVIEW_EXIT:-0}"
         return subprocess.run(['bash', str(script), *map(str, args)], cwd=self.consumer,
                               env=self.env | changes, capture_output=True, text=True)
 
-    def run_review(self, branch='main', **changes):
-        return self.invoke(self.consumer / RUN_REVIEW, '1', 'owner/project', branch, self.context, **changes)
+    def run_review(self, branch='main', *, repo='owner/project', **changes):
+        return self.invoke(self.consumer / RUN_REVIEW, '1', repo, branch, self.context, **changes)
 
-    def packet(self, result=None, exit_code=0):
+    def packet(self, result=None, exit_code=0, repo_slug='owner+project'):
         result = self.run_review() if result is None else result
         self.assertEqual(result.returncode, exit_code, result.stderr)
         line = result.stdout.splitlines()[0]
         self.assertTrue(line.startswith('Review directory: '), result.stdout)
         directory = Path(line.removeprefix('Review directory: '))
-        self.assertTrue(directory.name.startswith(f'fleet-review-owner+project-pr1-{self.head}.'))
+        self.assertTrue(directory.name.startswith(f'fleet-review-{repo_slug}-pr1-{self.head}.'), directory.name)
         return directory
 
     def check(self, directory, **changes):
@@ -375,7 +382,8 @@ exit "${FAKE_REVIEW_EXIT:-0}"
         checked = self.check(directory)
         self.assertEqual(checked.returncode, 0, checked.stderr)
         self.assertTrue(checked.stdout.startswith('Builder context:\n| Project invariants and non-goals.\n| \n'))
-        self.assertIn('Pinned head files read (including grep matches):\nchange.txt\n', checked.stdout)
+        self.assertIn('Pinned head files opened with read:\nchange.txt\n\n'
+                      'Pinned head files matched only by grep (0; first 10):\n(none)\n', checked.stdout)
         self.assertIn('(no host skills listed)', checked.stdout)
         self.assertIn('Other review runs of this head on this host:\n(none)\n', checked.stdout)
         self.assertIn('Main still checks by hand:', checked.stdout)
@@ -390,6 +398,44 @@ exit "${FAKE_REVIEW_EXIT:-0}"
         self.assert_refused(self.run_review(), 'review head must contain the pinned target tip')
         self.check_publication(self.consumer, self.env, directory, review_input, newer)
         self.check_fleet_publication(self.consumer, self.env, directory, review_input, newer)
+
+    def test_packet_round_trips_between_default_and_nondefault_diff_settings(self):
+        old = 'before\n\n' + ''.join(f'context {i}\n' for i in range(12)) + 'end\n'
+        new = old.replace('before', 'after').replace('end', 'finish')
+        moved = 'Original content to recognize the rename.\n' * 10
+        self.prepare(
+            target_changes={'.gitattributes': 'change.txt diff=example\nlate.bin -diff\n',
+                            'change.txt': old, 'old name.txt': moved, 'café.txt': 'before\n'},
+            head_changes={'change.txt': new, 'old name.txt': None, 'new name.txt': moved + 'edited\n',
+                          'café.txt': 'after\n'},
+        )
+        standard = self.packet()
+        ordering = self.scratch / 'order'
+        ordering.write_text('change.txt\ncafé.txt\n')
+        attributes = self.scratch / 'attributes'
+        attributes.write_text('change.txt -diff\n')
+        settings = {
+            'diff.context': '0', 'diff.interHunkContext': '30', 'diff.noprefix': 'true',
+            'diff.mnemonicPrefix': 'true', 'diff.algorithm': 'histogram', 'diff.renames': 'false',
+            'diff.renameLimit': '1', 'diff.indentHeuristic': 'false', 'diff.orderFile': str(ordering),
+            'core.abbrev': '5', 'core.quotePath': 'false', 'diff.suppressBlankEmpty': 'true',
+            'diff.wsErrorHighlight': 'all', 'diff.statGraphWidth': '4', 'core.bigFileThreshold': '1',
+            'core.attributesFile': str(attributes), 'diff.example.binary': 'true',
+        }
+        for key, value in settings.items():
+            self.git('config', key, value)
+        changed = {'GIT_DIFF_OPTS': '--unified=1', 'COLUMNS': '32'}
+        with self.subTest(direction='default runner, configured checker'):
+            checked = self.check(standard, **changed)
+            self.assertEqual(0, checked.returncode, checked.stderr)
+            self.assertEqual('PASS', checked.stdout.splitlines()[-1])
+        configured = self.packet(self.run_review(**changed))
+        for key in settings:
+            self.git('config', '--unset', key)
+        with self.subTest(direction='configured runner, default checker'):
+            checked = self.check(configured)
+            self.assertEqual(0, checked.returncode, checked.stderr)
+            self.assertEqual('PASS', checked.stdout.splitlines()[-1])
 
     def test_binary_summaries_print_both_paths_without_refusing(self):
         deleted = 'ancien résumé.md'
@@ -464,6 +510,29 @@ exit "${FAKE_REVIEW_EXIT:-0}"
         )
         for _, stamp, _, _ in rows:
             self.assertTrue(stamp.startswith('2025-01-01 00:00:00'), stamp)
+
+    def test_review_runs_use_github_spelling_and_find_case_variant_siblings(self):
+        self.prepare()
+        first = self.packet()
+        canonical = 'https://github.com/Owner/Project/pull/1'
+        other_env = {'LIVE_PR': json.dumps(self.pr | {'url': canonical})}
+        second = self.packet(self.run_review(repo='Owner/Project', **other_env), repo_slug='Owner+Project')
+        log = second / 'session/reviewer.jsonl'
+        self.write_session(log, log.read_text().splitlines(), verdict='WITHHOLD')
+
+        for packet, sibling, code, verdict, sibling_verdict in (
+            (first, second, 0, 'PASS', 'WITHHOLD'),
+            (second, first, 3, 'WITHHOLD', 'PASS'),
+        ):
+            with self.subTest(verdict=verdict):
+                checked = self.check(packet, **other_env)
+                self.assertEqual(code, checked.returncode, checked.stderr)
+                self.assertEqual(verdict, checked.stdout.splitlines()[-1])
+                row, = [line.split(' | ', 3) for line in checked.stdout.splitlines()
+                        if line.startswith(f'| {sibling.name} | ')]
+                self.assertEqual(row[2:], ['exit 0', sibling_verdict])
+
+        self.packet(self.run_review(repo='OWNER/pRoJeCt'))
 
     def test_wrong_origin_rewrite_or_unauthorized_pr_stops_before_fetch(self):
         self.prepare()
@@ -631,6 +700,9 @@ exit "${FAKE_REVIEW_EXIT:-0}"
         self.assertEqual(0, checked.returncode, checked.stderr)
         self.assertEqual('PASS', checked.stdout.splitlines()[-1])
 
+        self.write_session(log, original, first, last)
+        self.assert_refused(self.check(directory), f'diff.patch: lines {long_n} not proved')
+
         shortened = '+' + long_line[:768] + '…'
         for raw, displayed_short in ((False, True), (True, True), (False, False)):
             with self.subTest(raw=raw, displayed_short=displayed_short):
@@ -641,20 +713,20 @@ exit "${FAKE_REVIEW_EXIT:-0}"
 
     def test_content_coverage_refuses_same_length_skill_change_after_read(self):
         self.prepare()
-        skill, _ = self.host_skills()
+        skill, contract = self.host_skills()
         skill.write_bytes(b'Instructions.\r\nRead the rest.\r\n')
         directory = self.packet()
         log = directory / 'session/reviewer.jsonl'
         original = log.read_text().splitlines()
         shown = self.file_read(skill, [1, 2], raw=True, displayed='Instructions.\r\nRead the rest.\r\n',
                                delivered='Instructions.\nRead the rest.\n')
-        self.write_session(log, original, shown)
+        self.write_session(log, original, shown, self.file_read(contract, [1, 2]))
         self.assertEqual(0, self.check(directory).returncode)
         skill.write_bytes(b'Instructions.\r\nRead the next.\r\n')
         self.assert_refused(self.check(directory), f'{skill}: lines 2 not proved')
 
-    def test_code_change_requires_complete_successful_code_review_skill_only(self):
-        self.prepare()
+    def test_source_only_change_requires_both_listed_skills(self):
+        self.prepare(source_only=True)
         code, contract = self.host_skills()
         directory = self.packet()
         log = directory / 'session/reviewer.jsonl'
@@ -667,10 +739,22 @@ exit "${FAKE_REVIEW_EXIT:-0}"
             with self.subTest(case=case):
                 self.write_session(log, original, *calls)
                 self.assert_refused(self.check(directory), f'{code}: lines')
-        self.write_session(log, original, self.file_read(code, [1]), self.file_read(code, [2]))
+        code_reads = (self.file_read(code, [1]), self.file_read(code, [2]))
+        self.write_session(log, original, *code_reads)
+        self.assert_refused(self.check(directory), f'{contract}: lines 1-2 not proved')
+        self.write_session(log, original, *code_reads, self.file_read(contract, [1]))
+        self.assert_refused(self.check(directory), f'{contract}: lines 2 not proved')
+        self.write_session(log, original, *code_reads, self.file_read(contract, [1, 2]))
         checked = self.check(directory)
         self.assertEqual(checked.returncode, 0, checked.stderr)
-        self.assertIn(f'{contract} not required', checked.stdout)
+        self.assertEqual(checked.stdout.splitlines()[-1], 'PASS')
+
+        contract.unlink()
+        directory = self.packet()
+        log = directory / 'session/reviewer.jsonl'
+        self.write_session(log, log.read_text().splitlines(), *code_reads)
+        checked = self.check(directory)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
         self.assertEqual(checked.stdout.splitlines()[-1], 'PASS')
 
     def test_docs_change_requires_both_listed_skills(self):
@@ -709,13 +793,38 @@ exit "${FAKE_REVIEW_EXIT:-0}"
         self.write_session(log, original, *ignored, grep, failed_grep, failed_glob)
         checked = self.check(directory)
         self.assertEqual(checked.returncode, 0, checked.stderr)
-        self.assertIn('Pinned head files read (including grep matches):\nchange.txt\nlate.bin\n\n', checked.stdout)
+        self.assertIn('Pinned head files opened with read:\n(none)\n\n'
+                      'Pinned head files matched only by grep (2; first 10):\nchange.txt\nlate.bin\n\n',
+                      checked.stdout)
         self.assertIn('read\ttree/change.txt\tRead failed\n'
                       'grep\ttree/typo\tSearch failed\n'
                       'glob\ttree/{\tInvalid glob\n', checked.stdout)
         self.assertNotIn('error detail', checked.stdout)
         self.assertNotIn('extra detail', checked.stdout)
         self.assertEqual(checked.stdout.splitlines()[-1], 'PASS')
+
+    def test_lists_all_opened_files_and_only_first_ten_grep_only_matches(self):
+        sources = {f'source{i:02}.py': f'print({i})\n' for i in range(14)}
+        self.prepare(head_changes=sources)
+        directory = self.packet()
+        grep = self.tool_messages('grep-match', 'grep', 'tree', {
+            'cwd': str(directory), 'files': [f'tree/{name}' for name in reversed(sources)] + [
+                'tree/change.txt', 'tree/source03.py',
+            ],
+        })
+        opened = [self.file_read(directory / f'tree/source{i:02}.py', [1]) for i in (0, 13)]
+        log = directory / 'session/reviewer.jsonl'
+        self.write_session(log, log.read_text().splitlines(), opened[0], grep, opened[1])
+        checked = self.check(directory)
+        self.assertEqual(0, checked.returncode, checked.stderr)
+        self.assertIn(
+            'Pinned head files opened with read:\nchange.txt\nsource00.py\nsource13.py\n\n'
+            'Pinned head files matched only by grep (12; first 10):\n'
+            'source01.py\nsource02.py\nsource03.py\nsource04.py\nsource05.py\n'
+            'source06.py\nsource07.py\nsource08.py\nsource09.py\nsource10.py\n\n',
+            checked.stdout,
+        )
+        self.assertEqual('PASS', checked.stdout.splitlines()[-1])
 
     def test_context_cannot_be_mistaken_for_verdict_on_withhold_or_refusal(self):
         self.prepare()
