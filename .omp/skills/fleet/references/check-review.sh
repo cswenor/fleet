@@ -225,7 +225,7 @@ repo=$arg_repo number=$arg_number branch=$arg_branch
 # Bootstrap trust without sourcing a script selected by the arguments. Only use
 # the target commit selected by the Main-supplied repository and branch after
 # independently matching it to the live target.
-origin="https://github.com/$repo.git"
+origin="ssh://git@github.com/$repo.git"
 
 check_target() {
   local resolved live

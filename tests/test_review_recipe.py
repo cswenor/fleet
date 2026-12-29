@@ -275,12 +275,16 @@ printf '%s\n' "$LIVE_PR"
         self.executable('omp', r'''
 test "$*" != '' && test -f review.yml && test -f review-input.json || exit 99
 for prompt do :; done
-case $prompt in @*) prompt=$(cat "${prompt#@}") ;; esac
+prompt_file=
+case $prompt in
+  @*) prompt_file=${prompt#@}; prompt=$(cat "$prompt_file") ;;
+  *) prompt_file=$(mktemp); printf '%s' "$prompt" > "$prompt_file" ;;
+esac
 {
   echo '{"type":"session","id":"accepted-review"}'
   echo '{"type":"model_change","model":"openai-codex/gpt-6.2-sol","resolvedModelIsFallback":false}'
   echo '{"type":"thinking_level_change","thinkingLevel":"medium"}'
-  jq -nc --arg prompt "$prompt" '{type:"message",message:{role:"user",content:[{type:"text",text:$prompt}]}}'
+  jq -nc --rawfile prompt "$prompt_file" '{type:"message",message:{role:"user",content:[{type:"text",text:$prompt}]}}'
   for file in diff.patch "${FAKE_HEAD_FILE:-tree/change.txt}"; do
     test "$file" != diff.patch || test "${OMIT_PATCH_READ:-}" != yes || continue
     test "$file" != "${FAKE_HEAD_FILE:-tree/change.txt}" || test "${OMIT_HEAD_READ:-}" != yes || continue
@@ -388,8 +392,10 @@ exit "${FAKE_REVIEW_EXIT:-0}"
         for count in (1, 300, 301, 2113):
             with self.subTest(count=count):
                 ranges = self.read_ranges(('x\n' * count).encode())
-                self.assertEqual(ranges, [f'1-{min(count, 300)}:raw'] +
-                                 ([f'301-{count}:raw'] if count > 300 else []))
+                self.assertEqual(ranges, [
+                    f'{start}-{min(start + 299, count)}:raw'
+                    for start in range(1, count + 1, 300)
+                ])
         ranges = self.read_ranges(('a' * 39990 + '\n' + 'b' * 20 + '\n').encode())
         self.assertEqual(ranges, ['1-1:raw', '2-2:raw'])
         self.assertEqual(self.read_ranges(('z' * 40001 + '\nq\n').encode()), ['1-1:raw', '2-2:raw'])
