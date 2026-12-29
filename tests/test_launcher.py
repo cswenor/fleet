@@ -156,6 +156,12 @@ class RestartTests(unittest.TestCase):
             "(not just a new helper), showing the fault before the change and passing afterward; "
             "if that's impossible, report 'fixed, not proved' with the reason and the changed lines."
         )
+        evidence_after_compaction = (
+            'After context compaction, earlier tool results are gone even if a summary or files marked Read remain. '
+            'Reopen the Pad brief, files, and numeric evidence before using or reporting them. '
+            'Whenever text must match exactly, copy it by command, not from memory, and compare it with the source. '
+            'In tests, keep the expected value literal, not computed from the copy.'
+        )
         evidence = (
             'Evidence: report only what you ran and saw in this session. '
             "Go through every acceptance point of the brief by name: done, with its proof, or 'not done' "
@@ -167,7 +173,8 @@ class RestartTests(unittest.TestCase):
             'Never present copied, renamed or older files, pictures or results as new evidence. '
             'For each proof name the exact commit or build it was made with, and check that it is the one under test. '
             'Only cite session, Run, and message numbers shown in a file or command output; claim a check by Main '
-            'or anyone else only when the message stating it is present.'
+            'or anyone else only when the message stating it is present. '
+            f'{evidence_after_compaction}'
         )
         base = self.c
         for lane in ('legacy', 'log'):
@@ -188,6 +195,7 @@ class RestartTests(unittest.TestCase):
                     text = prompt.read_text()
                     self.assertNotIn(old_fixed, text)
                     self.assertEqual(text.count(fixed), 1)
+                    self.assertEqual(text.count(evidence_after_compaction), 1)
                     self.assertEqual(text.count(evidence), 1)
                     self.assertLess(text.index(evidence), text.index('Open the durable task thread'))
                     guidance = (
