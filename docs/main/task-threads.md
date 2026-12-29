@@ -28,7 +28,7 @@ The supervisor no longer sends or retries those notices.
 `Fleet: not found in the lane's repository or on GitHub (OWNER/REPO): VALUE`
 is advisory, not a send failure. Fleet checks the first ten locally missing IDs
 against the project's GitHub repository within a shared ten-second budget.
-Unavailable lookups do not warn.
+Unavailable lookups do not warn; a 404 also requires proof of contents access.
 
 Use reply/status for follow-ups in the pending native subthread, not a new
 direct question. **Main:** For every native `question`, run `orca orchestration

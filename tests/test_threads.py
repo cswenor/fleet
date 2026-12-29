@@ -377,7 +377,8 @@ class ThreadTests(unittest.TestCase):
         body = 'Evidence: 1234567890abcdef1234567890abcdef12345678'
         wire = body + ("\nFleet: not found in the lane's repository or on GitHub (owner/project): "
                        "1234567890abcdef1234567890abcdef12345678")
-        self.enterContext(patch.object(threads, 'gh', side_effect=threads.GhError('commits', 404)))
+        self.enterContext(patch.object(threads, 'gh',
+                                      side_effect=[threads.GhError('commits', 404), []] * 3))
         self.enterContext(patch.object(threads, 'run', return_value='a' * 40 + '\n'))
         for args in (
             ['question', 'TASK-1', '--body', body],

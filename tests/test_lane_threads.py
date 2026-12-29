@@ -1185,13 +1185,20 @@ class LaneThreadTests(unittest.TestCase):
             ('rate limit', 429, '{"message":"rate limit exceeded"}', ''),
             ('server', 503, '{"message":"unavailable"}', ''),
             ('other 422', 422, '{"message":"Validation Failed"}', 'gh: Validation Failed (HTTP 422)'),
+            ('unreadable repository', 404, '{"message":"Not Found"}', 'gh: Not Found (HTTP 404)'),
         ):
             with self.subTest(label=label):
                 stdout = f'HTTP/2 {status}\r\n\r\n{response}' if status else ''
                 completed = subprocess.CompletedProcess([], int(status != 200), stdout, stderr)
                 with patch.object(commands, '_execute', return_value=completed) as execute:
                     receipt = self.invoke_cli('thread', 'question', 'TASK-1', '--body', body, expected_stderr='')
-                execute.assert_called_once()
+                if status == 404:
+                    self.assertEqual([attempt.args[0][-1] for attempt in execute.call_args_list], [
+                        'https://api.github.com/repos/owner/project/commits/1234567890abcdef1234567890abcdef12345678',
+                        'https://api.github.com/repos/owner/project/commits?per_page=1',
+                    ])
+                else:
+                    execute.assert_called_once()
                 self.assertEqual(self.delivered[-1]['--body'], body)
                 self.answer_oid_probe(receipt)
 
@@ -1206,12 +1213,13 @@ class LaneThreadTests(unittest.TestCase):
                 "1234567890abcdef1234567890abcdef12345678")
         self.thread('open')
         with patch.object(lane_threads.threads, 'gh', side_effect=[
-                {'sha': remote}, commands.GhError('commits', 404)]) as gh:
+                {'sha': remote}, commands.GhError('commits', 404), []]) as gh:
             self.invoke_cli('thread', 'question', 'TASK-1', '--body', body, expected_stderr=(
                 note + '\nCopy the value from the command that reads it, or name the repository it belongs to.\n'))
         self.assertEqual(gh.call_args_list, [
             call(self.c, 'api', 'https://api.github.com/repos/owner/project/commits/' + remote),
             call(self.c, 'api', 'https://api.github.com/repos/owner/project/commits/' + missing),
+            call(self.c, 'api', 'https://api.github.com/repos/owner/project/commits?per_page=1'),
         ])
         self.assertEqual(self.delivered[-1]['--body'], body + '\n' + note)
 
@@ -1245,11 +1253,12 @@ class LaneThreadTests(unittest.TestCase):
         )
         self.thread('open')
         with (redirect_stderr(StringIO()) as stderr,
-              patch.object(lane_threads.threads, 'gh', side_effect=commands.GhError('commits', 404)) as gh):
+              patch.object(lane_threads.threads, 'gh', side_effect=[
+                  commands.GhError('commits', 404), [], *[commands.GhError('commits', 404)] * 9]) as gh):
             self.cut_off_send(lambda: self.thread('result', body=body))
-        self.assertEqual(gh.call_args_list, [
-            call(self.c, 'api', f'https://api.github.com/repos/owner/project/commits/{oid}') for oid in values[:10]
-        ])
+        endpoints = [f'https://api.github.com/repos/owner/project/commits/{oid}' for oid in values[:10]]
+        endpoints.insert(1, 'https://api.github.com/repos/owner/project/commits?per_page=1')
+        self.assertEqual(gh.call_args_list, [call(self.c, 'api', endpoint) for endpoint in endpoints])
         self.assertEqual(stderr.getvalue(), wire.removeprefix(body + '\n')
                          + '\nCopy the value from the command that reads it, or name the repository it belongs to.\n')
         self.run_history(dict(self.native_history_row(), body=wire))

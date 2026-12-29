@@ -22,21 +22,28 @@ _OBJECT_LOOKUP_SECONDS = 10
 def _missing_on_github(c, ids):
     deadline = time.monotonic() + _OBJECT_LOOKUP_SECONDS
     missing = []
-    endpoint = f'https://api.github.com/repos/{c["repo"]}/commits/'
+    endpoint = f'https://api.github.com/repos/{c["repo"]}/commits'
 
     def lookup():
         try:
             session = github_api.Session(c, deadline=deadline)
             session.require_app = bool(c.get('github', {}).get('read_auth'))
             with session:
+                readable = None
                 for oid in ids:
                     session.check_deadline()
                     try:
-                        gh(c, 'api', endpoint + oid)
+                        gh(c, 'api', f'{endpoint}/{oid}')
                     except GhError as error:
+                        no_commit = error.status == 422 and 'No commit found for SHA:' in str(error)
+                        if error.status == 404 and readable is None:
+                            # GitHub also returns 404 when this identity cannot read contents.
+                            try:
+                                readable = isinstance(gh(c, 'api', endpoint + '?per_page=1'), list)
+                            except (CommandError, UnicodeError):
+                                readable = False
                         session.check_deadline()
-                        if (error.status == 404 or
-                                (error.status == 422 and 'No commit found for SHA:' in str(error))):
+                        if no_commit or (error.status == 404 and readable):
                             missing.append(oid)
                     except github_api.BudgetLow:
                         break
