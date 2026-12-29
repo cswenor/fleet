@@ -141,6 +141,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-705:** [Log-mode task threads](main/task-threads.md#builder-task-threads)
+explain how to get a native reply when Main already answered in a separate
+message. A separate message still does not resolve a pending decision.
+
 **TASK-699:** The [pinned review checker](../.omp/skills/fleet/references/review-and-publication.md#run-and-check-independent-review)
 lists binary patch summaries so Main can catch text changes hidden by Git.
 It also shows sibling review runs for the same head so Main can spot retries.

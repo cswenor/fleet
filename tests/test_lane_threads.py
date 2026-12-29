@@ -1117,7 +1117,7 @@ class LaneThreadTests(unittest.TestCase):
         messages = [
             dict(reply, id='msg_old', thread_id='prior'),
             dict(reply, id='msg_other', from_handle='other'),
-            dict(reply, id='msg_status', subject='CI still running', body='Not a ruling'),
+            dict(reply, id='msg_status', thread_id='prior', subject='Scope update', body=reply['body']),
             dict(reply, id='msg_wrong_run', run_id='other-run'),
         ]
 
@@ -1129,8 +1129,16 @@ class LaneThreadTests(unittest.TestCase):
 
         self.native.side_effect = inbox
         with (patch.object(lane_threads.time, 'monotonic', return_value=0) as clock,
-              patch.object(lane_threads.time, 'sleep', side_effect=lambda _: setattr(clock, 'return_value', 1))):
-            self.assertEqual(self.thread('wait', timeout=1)['event'], 'timeout')
+              patch.object(lane_threads.time, 'sleep', side_effect=lambda _: setattr(clock, 'return_value', 1)),
+              patch('fleet.config.load', return_value=self.c),
+              patch.object(sys, 'argv', ['fleet', 'thread', 'wait', 'TASK-1', '--timeout', '1']),
+              redirect_stdout(StringIO()) as out):
+            self.assertEqual(cli.main(), 3)
+        timed_out = json.loads(out.getvalue())
+        self.assertEqual(timed_out['event'], 'timeout')
+        self.assertEqual(timed_out['question'], q['message_id'])
+        self.assertEqual(timed_out['messages'], messages)
+        self.assertIn(f'orchestration reply --id {q["message_id"]}', timed_out.get('notice', ''))
         self.assertNotIn('reply', self.receipt()['question'])
         with self.assertRaisesRegex(ValueError, 'pending decision'):
             self.thread('result', body='done')
@@ -1175,10 +1183,10 @@ class LaneThreadTests(unittest.TestCase):
               redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err):
             self.assertEqual(cli.main(), 2)
         self.assertEqual(out.getvalue(), '')
-        self.assertEqual(err.getvalue(), (
-            f'not sent: earlier question {earlier["message_id"]} ({earlier["subject"]!r}) '
-            f'on {earlier["thread_id"]} is not recorded; run thread wait TASK-1 to record '
-            'its answer, then send this question again\n'))
+        self.assertIn(f'orchestration reply --id {earlier["message_id"]}', err.getvalue())
+        self.assertTrue(err.getvalue().startswith(
+            f'not sent: Question {earlier["message_id"]} ({earlier["subject"]!r})'))
+        self.assertIn('fleet thread wait TASK-1', err.getvalue())
         self.assertEqual(len(self.delivered), 1)
         self.assertEqual(reads, [('--terminal', 'pane', '--limit', '1000')])
         messages.extend([reply, dict(reply, id='msg_older', sequence=1)])
@@ -1196,7 +1204,7 @@ class LaneThreadTests(unittest.TestCase):
         self.native.reset_mock()
         self.lease.return_value = {'held': [], 'unknown': []}
         expected = (f'not sent: earlier question {earlier["message_id"]} ({earlier["subject"]!r}) '
-                    f'on {earlier["thread_id"]} is not recorded; run thread wait TASK-1')
+                    f'on {earlier["thread_id"]}: could not verify builder liveness')
         self.invoke_cli('thread', 'question', 'TASK-1', '--body', 'More?', error=expected)
         self.invoke_cli('thread', 'report', 'TASK-1', '--kind', 'release_ready', '--pr', '42',
                         '--head', 'a' * 40, 'Release?', error=expected)
@@ -1254,6 +1262,7 @@ class LaneThreadTests(unittest.TestCase):
         self.assertEqual(fresh['question_subject'], subject)
         self.assertEqual(fresh['reply'], reply)
         self.assertEqual(fresh['messages'], [reply, wrong])
+        self.assertNotIn('notice', fresh)
         self.assertIs(fresh['reply_already_recorded'], False)
         self.assertIn('Reply: msg_right\n', self.pad.call_args.args[-1])
         self.native.reset_mock()
@@ -1261,6 +1270,7 @@ class LaneThreadTests(unittest.TestCase):
         self.assertEqual(replay['question'], q['message_id'])
         self.assertEqual(replay['question_subject'], subject)
         self.assertEqual(replay['reply'], reply)
+        self.assertNotIn('notice', replay)
         self.assertIs(replay['reply_already_recorded'], True)
         self.native.assert_not_called()
         self.native.side_effect = self.send
@@ -1401,7 +1411,9 @@ class LaneThreadTests(unittest.TestCase):
             self.native.side_effect = inbox
             with (patch.object(lane_threads.time, 'monotonic', side_effect=lambda: now),
                   patch.object(lane_threads.time, 'sleep', side_effect=advance)):
-                self.assertEqual(self.thread('wait', timeout=1)['event'], 'timeout')
+                timed_out = self.thread('wait', timeout=1)
+                self.assertEqual(timed_out['event'], 'timeout')
+                self.assertNotIn('notice', timed_out)
                 self.assertLessEqual(now, 1)
         self.assertNotIn('reply', self.receipt()['question'])
         self.native.side_effect = None
@@ -1566,7 +1578,7 @@ class LaneThreadTests(unittest.TestCase):
             self.pad.assert_called_once()  # Only thread open, no rejected report.
             report = self.invoke_cli(*flags)
             self.native.side_effect = [{'messages': [], 'count': 0}]
-            self.invoke_cli(*flags, error=f'not sent: earlier question {report["message_id"]}')
+            self.invoke_cli(*flags, error=f'not sent: Question {report["message_id"]}')
 
         message, = self.delivered
         payload = json.loads(message['--payload'])

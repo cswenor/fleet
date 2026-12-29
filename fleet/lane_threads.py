@@ -213,8 +213,8 @@ def _question(c, lane, slot, attempt, save, args):
         try:
             _live(c, lane, slot)
         except (CommandError, OSError, ValueError, KeyError, TypeError) as exc:
-            raise QuestionNotSent(f'{_pending_refusal(lane, question)} '
-                                  '(could not verify builder liveness)') from exc
+            raise QuestionNotSent(
+                _pending_refusal(lane, question, 'could not verify builder liveness')) from exc
         previous_answer = _finish_pending_question(c, lane, attempt, save, question)
     _live(c, lane, slot)
     if args.thread_command == 'report':
@@ -833,7 +833,9 @@ def _wait(c, args, caller):
 
     result = {'ref': args.ref, 'readOnly': True, 'requestedLimit': _INBOX_LIMIT, 'messages': []}
     try:
-        return _wait_until(c, args, caller, timeout, result)
+        reply = _wait_until(c, args, caller, timeout, result)
+        reply.pop('notice', None)
+        return reply
     except (CommandError, OSError, state.LauncherBusy) as exc:
         if not isinstance(exc, TimeoutError) and time.monotonic() < deadline:
             raise
@@ -894,16 +896,25 @@ def _question_identity(question):
     return {'question': question['message_id'], 'question_subject': question['subject']}
 
 
-def _pending_refusal(lane, question):
+def _missing_reply_notice(ref, question):
+    message_id = question['message_id']
+    return (f'Question {message_id} ({question["subject"]!r}) on {question["thread_id"]} has no reply yet. '
+            'An ordinary message from Main does not count as a reply. '
+            f'Run fleet thread wait {ref} to record a reply if one is available. '
+            'If Main already answered in another message, send Main an ordinary status '
+            f'asking them to run orchestration reply --id {message_id}.')
+
+
+def _pending_refusal(lane, question, reason=None):
+    if reason is None:
+        return f'not sent: {_missing_reply_notice(lane.ref, question)}'
     return (f'not sent: earlier question {question["message_id"]} ({question["subject"]!r}) '
-            f'on {question["thread_id"]} is not recorded; run thread wait {lane.ref} to record '
-            'its answer, then send this question again')
+            f'on {question["thread_id"]}: {reason}. Run fleet thread wait {lane.ref} to record its reply.')
 
 
 def _finish_pending_question(c, lane, attempt, save, question):
     # The caller holds the slot lease, from this one inbox read through the
     # new send. Another wait cannot record or replace the question in between.
-    refusal = _pending_refusal(lane, question)
     try:
         history = _inbox(c, lane.terminal, _io_timeout)
         if history.get('truncated') or len(history['messages']) >= _INBOX_LIMIT:
@@ -911,9 +922,10 @@ def _finish_pending_question(c, lane, attempt, save, question):
         cached = question.get('reply')
         reply = _latest_reply(c, lane.terminal, question, history['messages'], cached)
     except (CommandError, OSError, ValueError, TypeError) as exc:
-        raise QuestionNotSent(f'{refusal} (could not read complete terminal history)') from exc
+        raise QuestionNotSent(
+            _pending_refusal(lane, question, 'could not read complete terminal history')) from exc
     if reply is None:
-        raise QuestionNotSent(refusal)
+        raise QuestionNotSent(_pending_refusal(lane, question))
     try:
         _record_question(c, lane, attempt, save, question)
         if cached is not None and _recover_cached_decision(c, lane, attempt, question, cached, save, _io_timeout):
@@ -921,7 +933,8 @@ def _finish_pending_question(c, lane, attempt, save, question):
         else:
             _record_decision(c, lane, attempt, question, reply, save, _io_timeout)
     except (CommandError, OSError, ValueError) as exc:
-        raise QuestionNotSent(f'{refusal} (could not record the earlier answer)') from exc
+        raise QuestionNotSent(
+            _pending_refusal(lane, question, 'could not record the earlier answer')) from exc
     return {**_question_identity(question), 'reply': reply}
 
 
@@ -944,6 +957,8 @@ def _wait_until(c, args, caller, timeout, result):
             elif scope != attempt['scope'] or token != question.get('thread_id'):
                 raise ValueError('launch or question changed; re-run thread wait')
             cached = question.get('reply')
+            if cached is not None:
+                result.pop('notice', None)
             if question.get('reply_recorded') or (cached is not None and
                     _recover_cached_decision(c, lane, attempt, question, cached, save, timeout)):
                 return {**result, 'event': 'reply', 'reply': cached}
@@ -951,6 +966,10 @@ def _wait_until(c, args, caller, timeout, result):
         messages = _inbox(c, caller, timeout)['messages']
         result['messages'] = messages
         reply = _latest_reply(c, caller, question, messages, cached)
+        if reply is not None:
+            result.pop('notice', None)
+        elif 'notice' not in result:
+            result['notice'] = _missing_reply_notice(args.ref, question)
         with _attempt(c, args, slot, caller, timeout=timeout) as (_, lane, attempt, save):
             question = attempt.get('question', {})
             if scope != attempt['scope'] or token != question.get('thread_id'):
