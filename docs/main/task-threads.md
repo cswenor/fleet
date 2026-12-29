@@ -2,20 +2,20 @@
 
 ### Builder task threads
 
-Launch prompts require `fleet --config CONFIG thread open REF --slot PATH`.
-This records one canonical Pad task thread, branch, reusable slot and launch
-attempt. In legacy mode, an unresolved dispatch blocks opening, even if the
-terminal handle is unchanged. An accepted launch opens only its own attempt
-under the task thread. An unsettled predecessor remains unchanged for Main
-to handle separately.
-Use exactly one decision channel: `fleet thread question REF --body
-'proposal/risk/decision'`. It sends the native question itself; no separate direct
-send/ask/question is needed. Success JSON confirms `sent: true` with native
-`message_id`, `thread_id` subthread and a notice. In log mode, a pending decision
-triggers one non-consuming history lookup. If Fleet can record its reply, it
-sends the new question and includes the older ruling as `previous_answer`.
-Otherwise, `not sent` means the new question did not reach Main. Run
-`thread wait REF` for the named earlier question before retrying the new one.
+`fleet --config CONFIG thread open REF --slot PATH` records the canonical
+Pad task thread, branch, slot and launch attempt. Only the current attempt
+opens; Main handles unsettled predecessors. In legacy mode, an unresolved
+dispatch blocks opening even with an unchanged terminal handle.
+
+Use only `fleet thread question REF --body 'proposal/risk/decision'`. Success
+JSON includes `sent: true`, `message_id`, `thread_id` and a notice. In log
+mode, Fleet checks pending replies with one non-consuming history read. If it
+records a reply, the new question sends with the ruling in `previous_answer`.
+`not sent` means the new question did not reach Main. Run `fleet thread wait
+REF` to record a reply before retrying. If Main answered separately, send an
+ordinary status asking for a reply to the original question ID. A wait that
+times out without finding a reply includes this guidance in JSON `notice`
+(exit 3).
 Do not pipe `fleet thread` commands; check their exit status. If Orca reports a
 request ID for an uncertain question (including a typed report), ready, needs-next, or
 PARK send, Fleet saves it and looks up the receipt once with `request-show`.
@@ -25,19 +25,18 @@ Orca can create a new message when it has no receipt.
 Previously sent supervisor lane-free notices still fence duplicate requests.
 The supervisor no longer sends or retries those notices.
 
-Follow-ups use reply/status in the same pending native subthread, not a new direct
-question. Main replies to the emitted message ID. In legacy mode, a plain status
-remains visible but does not resolve the question or reset the wait deadline.
-Native question subthreads are unique per attempt/question, so a late reply
-cannot authorize another decision/task.
-Keep a bounded asynchronous `thread wait REF` armed until Main's reply is recorded;
-Fleet does not submit decision reminders. Through each wait segment one process
-inspects non-consuming terminal history every two seconds, returning the current
-observation intact. The private index keeps at most 64 newest task/subthread-related
-metadata rows per attempt, never bodies; canonical question replies retain the
-decision body for Pad retries. Any ledger write lazily compacts old indexes,
-including archived attempts. Unrelated mail is not retained; inspect other inbox
-types separately. Only questions, Main decisions and outcomes go to Pad.
+Use reply/status for follow-ups in the pending native subthread, not a new
+direct question. **Main:** For every native `question`, run `orca orchestration
+reply --id MSG_ID --body '...'` with its exact ID. A one-line reply linking an
+earlier answer is enough. Ordinary messages leave questions pending; in legacy
+mode they also leave the wait deadline unchanged. Each question has a unique
+subthread, so late replies cannot authorize another decision.
+Keep a bounded async `thread wait REF` armed until Fleet records Main's reply;
+Fleet sends no reminders. Wait reads terminal history every two seconds without
+consuming mail and returns the observation intact. The ledger keeps the newest
+64 related metadata rows per attempt and compacts old indexes on write. Canonical
+replies retain bodies for Pad retries. Check other inbox types separately.
+Only questions, Main decisions and outcomes go to Pad.
 In log mode, compare `question` and `question_subject` to the intended request;
 `reply_already_recorded` is true if the answer was already recorded when the
 wait first examined the receipt.
