@@ -150,6 +150,12 @@ class RestartTests(unittest.TestCase):
             return launcher.launch(self.c, 'TASK-123', None if automatic else self.slot, **selection)
 
     def test_prompt_requires_honest_build_specific_evidence_before_thread_rules(self):
+        old_fixed = "'Fixed' needs the changed lines or a test that failed before the change and passes now."
+        fixed = (
+            "'Fixed' requires reporting both results of a test or command run against the code that had the fault "
+            "(not just a new helper), showing the fault before the change and passing afterward; "
+            "if that's impossible, report 'fixed, not proved' with the reason and the changed lines."
+        )
         evidence = (
             'Evidence: report only what you ran and saw in this session. '
             "Go through every acceptance point of the brief by name: done, with its proof, or 'not done' "
@@ -157,7 +163,7 @@ class RestartTests(unittest.TestCase):
             "Saying 'not done' is always fine; filling the gap is not. "
             'A proof the brief asks for and that is missing means not ready, not ready with a caveat; '
             'passing CI or review does not replace it. '
-            "'Fixed' needs the changed lines or a test that failed before the change and passes now. "
+            f'{fixed} '
             'Never present copied, renamed or older files, pictures or results as new evidence. '
             'For each proof name the exact commit or build it was made with, and check that it is the one under test. '
             'Only cite session, Run, and message numbers shown in a file or command output; claim a check by Main '
@@ -180,6 +186,8 @@ class RestartTests(unittest.TestCase):
                         self.launch()
                     prompt, = Path(self.c['_state']).glob('prompt-*.txt')
                     text = prompt.read_text()
+                    self.assertNotIn(old_fixed, text)
+                    self.assertEqual(text.count(fixed), 1)
                     self.assertEqual(text.count(evidence), 1)
                     self.assertLess(text.index(evidence), text.index('Open the durable task thread'))
                     guidance = (
