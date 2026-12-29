@@ -159,7 +159,9 @@ class RestartTests(unittest.TestCase):
             'passing CI or review does not replace it. '
             "'Fixed' needs the changed lines or a test that failed before the change and passes now. "
             'Never present copied, renamed or older files, pictures or results as new evidence. '
-            'For each proof name the exact commit or build it was made with, and check that it is the one under test.'
+            'For each proof name the exact commit or build it was made with, and check that it is the one under test. '
+            'Only cite session, Run, and message numbers shown in a file or command output; claim a check by Main '
+            'or anyone else only when the message stating it is present.'
         )
         base = self.c
         for lane in ('legacy', 'log'):

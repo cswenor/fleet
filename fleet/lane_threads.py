@@ -180,9 +180,31 @@ def _verify_external_report(c, lane, repo, pr, head):
         raise ValueError(f'external report source branch must start with {prefix}')
 
 
+def _report_checkout_state(slot):
+    _require_lane_git_context(slot, 'thread report')
+    lines = _inspect_git(
+        slot, ('status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none')).splitlines()
+    tracked = [line for line in lines if len(line) >= 3 and line[2] == ' ' and not line.startswith('?? ')]
+    untracked = [line[3:] for line in lines if line.startswith('?? ')]
+    if tracked:
+        names = [line[3:] for line in tracked]
+        shown = names[:10]
+        suffix = f'; and {len(names) - len(shown)} more' if len(names) > len(shown) else ''
+        raise ValueError(
+            'thread report refuses uncommitted tracked files: ' + ', '.join(shown) + suffix +
+            '; commit and push them, or restore them, then report again')
+    if untracked:
+        shown = untracked[:10]
+        suffix = f'; and {len(untracked) - len(shown)} more' if len(untracked) > len(shown) else ''
+        print('thread report note: untracked files: ' + ', '.join(shown) + suffix,
+              file=sys.stderr)
+
+
 def _question(c, lane, slot, attempt, save, args):
     if 'result' in attempt:
         raise ValueError('this attempt is completing or settled')
+    if args.thread_command == 'report' and getattr(args, 'repo', None) is None and args.kind != 'ci_failed':
+        _report_checkout_state(slot)
     previous_answer = None
     if question := _pending_decision(attempt):
         if question['status'] == 'sending':
@@ -441,6 +463,13 @@ def _resume_note(c, lane, resume_note, *, operation, require_concrete_action=Fal
 _GIT = ('git', '--no-replace-objects')
 
 
+def _require_lane_git_context(slot, operation):
+    overrides = sorted(os.environ.keys() & set(_inspect_git(
+        slot, ('rev-parse', '--local-env-vars')).splitlines()))
+    if overrides:
+        raise ValueError(f'{operation} requires the lane Git context; unset {", ".join(overrides)}')
+
+
 def _inspect_git(slot, args, *, text=True):
     return run([*_GIT, *args], slot, text=text, require_silent_stderr=True)
 
@@ -449,9 +478,7 @@ def _clean_checkout(slot, branch, verify_head=None, *, operation, dirty_error):
     def git(*args):
         return _inspect_git(slot, args).strip()
 
-    overrides = sorted(os.environ.keys() & set(git('rev-parse', '--local-env-vars').splitlines()))
-    if overrides:
-        raise ValueError(f'{operation} requires the lane Git context; unset {", ".join(overrides)}')
+    _require_lane_git_context(slot, operation)
     if git('rev-parse', '--show-toplevel') != slot:
         raise ValueError(f'{operation} requires the exact Git worktree root')
     if git('branch', '--show-current') != branch:
