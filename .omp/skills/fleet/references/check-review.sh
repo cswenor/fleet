@@ -225,7 +225,13 @@ repo=$arg_repo number=$arg_number branch=$arg_branch
 # Bootstrap trust without sourcing a script selected by the arguments. Only use
 # the target commit selected by the Main-supplied repository and branch after
 # independently matching it to the live target.
-origin="ssh://git@github.com/$repo.git"
+packet_origin=$(cat "$dir/origin-url") || refuse 'verified origin URL is missing.'
+slug=${packet_origin%.git}
+[[ $slug =~ ^(https://github\.com/|git@github\.com:|ssh://git@(github\.com|ssh\.github\.com:443)/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$ ]] &&
+  jq -en --arg origin_repo "${BASH_REMATCH[3]}" --arg repo "$repo" \
+    '($origin_repo | ascii_downcase) == ($repo | ascii_downcase)' >/dev/null ||
+  refuse 'saved origin URL does not match the Main-supplied repository.'
+origin=$packet_origin
 
 check_target() {
   local resolved live
