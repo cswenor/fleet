@@ -257,6 +257,8 @@ fleet --config /absolute/private/project.yml review-bot deploy --apply
 fleet --config /absolute/private/project.yml review-bot status
 ```
 
+[Update a running bot](review-bot-update.md).
+
 [Image cleanup](review-bot-images.md) previews candidates and prunes only after
 healthy apply, preserving rollback images.
 
