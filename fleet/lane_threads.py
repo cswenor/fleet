@@ -236,7 +236,7 @@ def _question(c, lane, slot, attempt, save, args):
     if not body.strip():
         raise ValueError('question body is required')
     thread_id = f'{attempt["thread_id"]}/{lane.launch_id}/{uuid4()}'
-    question = {'body': body + threads._object_note(slot, body), 'subject': subject, 'thread_id': thread_id}
+    question = {'body': body + threads._object_note(c, slot, body), 'subject': subject, 'thread_id': thread_id}
     if payload is not None:
         question['payload'] = payload
     # Keep the last answered question if capability probing refuses before intent.
@@ -289,7 +289,7 @@ def _result(c, lane, slot, attempt, save, body, *, repo=None, pr=None, branch=No
     report = attempt.get('result')
     if report is None:
         report = _prepare_result(c, lane, body, *fields)
-        if note := threads._object_note(slot, report['body']):
+        if note := threads._object_note(c, slot, report['body']):
             # Freeze the advisory with the send intent, not the canonical result.
             report['object_note'] = note
     else:
