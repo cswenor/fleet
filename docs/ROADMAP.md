@@ -141,6 +141,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-698:** The [pinned review checker](main/independent-review.md#run-the-pinned-recipe)
+requires applicable host skill reads and pinned head evidence, lists failed
+tool calls and leaves a verified `WITHHOLD` blocking (exit 3). Main still
+checks coverage and findings; exact-head CI and merge authorization are unchanged.
+
 **TASK-694:** The [common builder prompt](../README.md#main-confirmed-ready-queue)
 requires honest, build-specific evidence for each acceptance point, including
 an explicit reason for any gap. Publication gates are unchanged; rollout is Main-owned.

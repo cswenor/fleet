@@ -3,20 +3,45 @@ set -e -o pipefail
 
 refuse() { printf 'Review check failed: %s\n' "$1" >&2; exit 1; }
 
+cleanup() {
+  local status=$?
+  if [[ -n ${scratch:-} ]]; then rm -rf -- "$scratch"; fi
+  if [[ $status != 0 && $status != 1 && ${verified_withhold:-} != yes ]]; then
+    refuse "unexpected check failure (exit $status)."
+  fi
+}
+scratch= verified_withhold=
+trap cleanup EXIT
+
 # Count and match actual successful reads, not claims in the final answer.
 session_evidence() {
-  jq -n --arg patch "$dir/diff.patch" --arg policy "$dir/target-policy.md" \
-    --argjson patch_lines "$(awk 'END {print NR}' "$dir/diff.patch")" \
-    --argjson policy_lines "$(awk 'END {print NR}' "$dir/target-policy.md")" --argjson legacy "${2:-false}" '
-    def read_lines($path; $count):
-      select(.isError == false and .toolName == "read") | .details
-      | select(.meta.source == {type:"path",value:$path} and .totalLines == $count
-        and (.meta.truncation.partialLine | not) and (.raw == true or ($legacy and $path == $patch)))
+  local log=$1 legacy=$2 path count counts
+  shift 2
+  local entries=()
+  for path in "$dir/diff.patch" "$dir/target-policy.md" "$@"; do
+    count=$(awk 'END {print NR}' < "$path") || return 1
+    entries+=("$path" "$count")
+  done
+  counts=$(jq -n --args '
+    $ARGS.positional as $a | reduce range(0; $a | length; 2) as $i
+      ({}; .[$a[$i]] = ($a[$i+1] | tonumber))' -- "${entries[@]}") || return 1
+  jq -n --arg dir "$dir" --argjson counts "$counts" --argjson legacy "$legacy" '
+    def read_lines($count; $allow_normal):
+      select(.totalLines == $count and (.meta.truncation.partialLine | not)
+        and (.raw == true or $allow_normal))
       | .displayContent.lineNumbers[]? | select(type == "number" and . % 1 == 0 and . >= 1 and . <= $count);
     def text: [.content[] | select(.type == "text") | .text] | join("");
+    def head_file:
+      select(startswith($dir + "/tree/")) | ltrimstr($dir + "/tree/")
+      | select(length > 0 and (split("/") | all(. != "..")));
+    def grep_files:
+      . as $details | .files[]? | strings
+      | if startswith("/") then . elif ($details.cwd | type) == "string" then
+          $details.cwd + "/" + ltrimstr("./")
+        else empty end | head_file;
     reduce inputs as $e (
       {sessions:0, users:0, models:0, efforts:0, wrong_model:false, wrong_effort:false,
-       other_tool:false, pending:{}, patch:{}, policy:{}};
+       other_tool:false, pending:{}, lines:{}, head_files:{}, failures:[]};
       if $e.type == "session" then .sessions += 1 | .id = $e.id
       elif $e.type == "model_change" then .models += 1
         | .wrong_model |= (. or $e.model != "openai-codex/gpt-6.2-sol" or $e.resolvedModelIsFallback != false)
@@ -26,24 +51,43 @@ session_evidence() {
         | if $m.role == "user" then .users += 1 | if .users == 1 then .prompt = ($m | text) else . end
           elif $m.role == "assistant" then
             reduce ($m.content[] | select(.type == "toolCall")) as $c (. ;
-              if $c.name == "read" then
-                if $c.arguments.rev == null then .pending[$c.id] = true else . end
-              elif $c.name == "grep" or $c.name == "glob" then .
-              else .other_tool = true end)
-          elif $m.role == "toolResult" and .pending[$m.toolCallId] then
-            del(.pending[$m.toolCallId])
-            | reduce ($m | read_lines($patch; $patch_lines)) as $n (. ; .patch[$n|tostring] = true)
-            | reduce ($m | read_lines($policy; $policy_lines)) as $n (. ; .policy[$n|tostring] = true)
+              .pending[$c.id] = $c
+              | if ($c.name == "read" or $c.name == "grep" or $c.name == "glob") then .
+                else .other_tool = true end)
+          elif $m.role == "toolResult" then
+            .pending[$m.toolCallId] as $call | del(.pending[$m.toolCallId])
+            | if $m.isError == true then
+                .failures += [[$m.toolName, ($call.arguments.path // $call.arguments.pattern // "(default)"),
+                  ($m | text | split("\n")[0])]]
+              elif $m.isError != false or $call.name != $m.toolName then .
+              elif $call.name == "read" and $call.arguments.rev == null then
+                $m.details as $d
+                | if $d.meta.source.type != "path" then . else
+                    $d.meta.source.value as $p
+                    | reduce ($p | select($d.isDirectory != true) | head_file) as $f
+                        (. ; .head_files[$f] = true)
+                    | if $counts[$p] == null then . else
+                        reduce ($d | read_lines($counts[$p]; $legacy and $p == ($dir + "/diff.patch"))) as $n
+                          (. ; .lines[$p][$n|tostring] = true)
+                      end
+                  end
+              elif $call.name == "grep" then
+                reduce ($m.details | grep_files) as $f (. ; .head_files[$f] = true)
+              else . end
           else . end
       else . end)
-    | .patch_complete = ($patch_lines > 0 and (.patch | length) == $patch_lines)
-    | .policy_complete = ($policy_lines > 0 and (.policy | length) == $policy_lines)
+    | .lines as $lines
+    | .complete = ($counts | with_entries(.key as $p
+        | .value = (.value > 0 and ($lines[$p] | length) == .value)))
+    | .patch_complete = .complete[$dir + "/diff.patch"]
+    | .policy_complete = .complete[$dir + "/target-policy.md"]
+    | .head_files |= keys
     | .verdict = (if .last.role == "assistant" and .last.stopReason == "stop" then
         (.last | text | split("\n") | map(gsub("^[[:space:]]+|[[:space:]]+$"; "")) | map(select(length > 0))) as $lines
         | [$lines[] | select(. == "PASS" or . == "BASELINE-ONLY" or . == "WITHHOLD")] as $verdicts
         | if ($verdicts | length) == 1 and $lines[-1] == $verdicts[0] then $verdicts[0] else null end
       else null end)
-    | del(.last, .pending, .patch, .policy)' "$1"
+    | del(.last, .pending, .lines)' "$log"
 }
 
 [[ $# == 1 && -d $1 ]] || refuse 'usage: bash check-review.sh DIR (from the intended repository).'
@@ -69,7 +113,6 @@ fi
 
 umask 077
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/fleet-check-review.XXXXXXXX")
-trap 'rm -rf -- "$scratch"; if [[ -f $dir/context.txt ]]; then cat "$dir/context.txt"; fi' EXIT
 
 fields=$(jq -er '
   select(.target_sha == .base_sha and .target_is_ancestor_of_head == true)
@@ -128,12 +171,51 @@ review_context
 review_prompt > "$scratch/prompt.txt"
 cmp -s "$scratch/prompt.txt" "$dir/prompt.txt" || refuse 'prompt differs from the pinned template and its marked context.'
 
+# Use the same host inventory as the verified prompt. Classify both sides of
+# renames, including a docs or policy path removed by the candidate.
+ck_git diff --name-only --no-renames -z "$target" "$head" -- > "$scratch/changed-paths" ||
+  refuse 'could not classify the pinned changed paths.'
+needs_contract_skill=false
+while IFS= read -r -d '' path; do
+  case $path in *.md|.omp/*|.github/*|AGENTS.md|templates/*) needs_contract_skill=true; break ;; esac
+done < "$scratch/changed-paths"
+skills=()
+skill_notes=()
+while IFS= read -r line; do
+  case $line in
+    'code-review: '*) skills+=("${line#*: }") ;;
+    'intended-vs-implemented: '*)
+      if [[ $needs_contract_skill == true ]]; then
+        skills+=("${line#*: }")
+      else
+        skill_notes+=("${line#*: } not required (no docs, policy or contract paths changed).")
+      fi ;;
+  esac
+done <<< "$(review_host_skills)"
+
+printf '%s\n' 'Builder context:'
+sed 's/^/| /' "$dir/context.txt"
+printf '\n'
+
 [[ -f $dir/reviewer-exit ]] || refuse 'reviewer-exit is missing.'
 cmp -s "$dir/reviewer-exit" <(printf '0\n') || refuse 'reviewer did not exit zero.'
 shopt -s nullglob
 logs=("$dir"/session/*.jsonl)
 [[ ${#logs[@]} == 1 && -f ${logs[0]} ]] || refuse 'expected exactly one reviewer session log.'
-evidence=$(session_evidence "${logs[0]}") || refuse 'reviewer session log is unreadable or malformed.'
+evidence=$(session_evidence "${logs[0]}" false "${skills[@]}") || refuse 'reviewer session log is unreadable or malformed.'
+printf '%s\n' 'Pinned head files read (including grep matches):'
+jq -r 'if (.head_files | length) == 0 then "(none)" else .head_files[] | [.] | @tsv end' <<< "$evidence"
+printf '\n%s\n' 'Host skill reads:'
+if [[ ${#skills[@]} == 0 && ${#skill_notes[@]} == 0 ]]; then
+  printf '%s\n' '(no host skills listed)'
+fi
+for note in "${skill_notes[@]}"; do printf '%s\n' "$note"; done
+for path in "${skills[@]}"; do
+  status=$(jq -r --arg path "$path" 'if .complete[$path] then "complete" else "not proved" end' <<< "$evidence")
+  printf '%s: %s\n' "$path" "$status"
+done
+printf '\n%s\n' 'Failed tool calls (tool, target, first error line):'
+jq -r 'if (.failures | length) == 0 then "(none)" else .failures[] | @tsv end' <<< "$evidence"
 jq -e '.sessions == 1 and (.id | strings | length > 0)' <<< "$evidence" >/dev/null || refuse 'expected exactly one session header and ID.'
 jq -e '.users == 1' <<< "$evidence" >/dev/null || refuse 'expected exactly one reviewer user message.'
 jq -rj .prompt <<< "$evidence" > "$scratch/user-prompt"
@@ -143,9 +225,28 @@ jq -e '.efforts > 0 and (.wrong_effort | not)' <<< "$evidence" >/dev/null || ref
 jq -e '.other_tool | not' <<< "$evidence" >/dev/null || refuse 'reviewer called a tool other than read, grep or glob.'
 jq -e .patch_complete <<< "$evidence" >/dev/null || refuse 'session does not show complete successful reads of diff.patch.'
 jq -e .policy_complete <<< "$evidence" >/dev/null || refuse 'session does not show complete successful raw reads of target-policy.md.'
+for path in "${skills[@]}"; do
+  jq -e --arg path "$path" '.complete[$path]' <<< "$evidence" >/dev/null ||
+    refuse "session does not show complete successful raw reads of $path."
+done
+jq -e '.head_files | length > 0' <<< "$evidence" >/dev/null ||
+  refuse 'session does not show a successful file read or grep match below tree/.'
 verdict=$(jq -er '.verdict | strings' <<< "$evidence") || refuse 'session does not end with one standalone PASS, BASELINE-ONLY or WITHHOLD verdict.'
 
 live_head=$(review_pr)
 [[ $live_head == "$head" ]] || refuse 'live PR head changed during verification.'
 check_target
+printf '\n%s\n' 'Main still checks by hand:' \
+  '- Builder context against the current brief.' \
+  '- Findings and their disposition under the pinned policy.' \
+  '- Whether the necessary head files are in the list.' \
+  '- Whether any failed calls left evidence gaps.' \
+  '- Green required CI on this exact head.'
+if [[ $verdict == WITHHOLD ]]; then
+  printf '%s\n' 'The review is genuine and blocks publication.'
+fi
 printf '%s\n' "$verdict"
+if [[ $verdict == WITHHOLD ]]; then
+  verified_withhold=yes
+  exit 3
+fi

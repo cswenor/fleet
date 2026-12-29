@@ -78,9 +78,10 @@ Owner authorization (2026-12-20, via Hestia `msg_a6c0323ad5ec`, Pad `PLAN-9`):
 for manual `cswenor/fleet` PRs only, Fleet Main may waive non-critical findings
 from a completed independent `WITHHOLD` in round two or later and issue the
 ordinary exact-head MERGE GO above. Check the [full review evidence and pinned
-inputs](independent-review.md#independent-review), round history, all required CI
-green on that head, and live `CLEAN` merge state. Do not waive missing evidence,
-uncertain severity, a project veto, or any red-line impact: real secret leakage,
+inputs](independent-review.md#independent-review): a verified `WITHHOLD` exits
+3, not 0; a checker refusal is not waiver evidence. Check round history, all
+required CI green on that head, and live `CLEAN` merge state. Do not waive
+missing evidence, uncertain severity, a project veto, or red-line impact: real secret leakage,
 cross-user exposure, data loss or corruption, broken core acceptance (including
 false approval), or broken build/CI.
 

@@ -30,11 +30,12 @@ JSONL; no separate `review-receipt.json` is written. A review from the old
 hand-run recipe does not qualify after the target adopts this procedure.
 
 Main checks the packet using the pinned checker before accepting a verdict
-or considering a [Fleet waiver](auto-merge.md#fleet-main-waiver). Verify the
-printed context against the current brief, relevant pinned head evidence and
-applicable host skill reads. The checker verifies evidence, not the review's
-judgment or the authority of `WITHHOLD` to publish. Do not copy raw artifacts
-or credential metadata to Pad or GitHub.
+or considering a [Fleet waiver](auto-merge.md#fleet-main-waiver). Exit 0
+verifies `PASS` or `BASELINE-ONLY`; exit 3 verifies a blocking `WITHHOLD`.
+Main matches the printed context to the current brief, checks the findings,
+and uses the head-file list and failed calls to look for evidence gaps.
+The checker does not judge findings or authorize publication. Do not copy
+raw artifacts or credential metadata to Pad or GitHub.
 
 For exact-head GO, use the [live base and head guard](auto-merge.md#fleet-manual-publication)
 after the checker and required exact-head CI. Record session ID, target branch
