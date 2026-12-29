@@ -246,7 +246,8 @@ source "$scratch/run-review.sh"
 live_head=$(review_pr)
 [[ $live_head == "$head" ]] || refuse 'live PR head changed.'
 packet_prefix="fleet-review-${repo//\//+}-pr$number-$head."
-[[ ${dir##*/} == "$packet_prefix"* ]] || refuse 'review directory does not match the recorded repository, PR and head.'
+[[ ${dir##*/,,} == "${packet_prefix,,}"* ]] ||
+  refuse 'review directory does not match the recorded repository, PR and head.'
 
 for file in run-review.sh prompt.txt context.txt diff.patch target-policy.md review.yml; do
   [[ -f $dir/$file ]] || refuse "$file is missing."
