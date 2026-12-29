@@ -71,6 +71,10 @@ def _open(c, lane, slot, attempt, save):
         save()
 
 
+def _wire_body(report):
+    return report['body'] + report.get('object_note', '')
+
+
 def _submit(c, receipts, save, key, report, *args, before_intent=None, recover=False):
     """One native send: absent -> SENDING -> SENT."""
     previous = receipts.get(key)
@@ -82,7 +86,7 @@ def _submit(c, receipts, save, key, report, *args, before_intent=None, recover=F
             receipts[key] = report
             save()
 
-        send_args = (*args, '--body', report['body'])
+        send_args = (*args, '--body', _wire_body(report))
         try:
             if recover:
                 reply = send_with_receipt(request, c, report, save, *send_args, before_submit=intent)
@@ -232,7 +236,7 @@ def _question(c, lane, slot, attempt, save, args):
     if not body.strip():
         raise ValueError('question body is required')
     thread_id = f'{attempt["thread_id"]}/{lane.launch_id}/{uuid4()}'
-    question = {'body': body, 'subject': subject, 'thread_id': thread_id}
+    question = {'body': body + threads._object_note(slot, body), 'subject': subject, 'thread_id': thread_id}
     if payload is not None:
         question['payload'] = payload
     # Keep the last answered question if capability probing refuses before intent.
@@ -285,6 +289,9 @@ def _result(c, lane, slot, attempt, save, body, *, repo=None, pr=None, branch=No
     report = attempt.get('result')
     if report is None:
         report = _prepare_result(c, lane, body, *fields)
+        if note := threads._object_note(slot, report['body']):
+            # Freeze the advisory with the send intent, not the canonical result.
+            report['object_note'] = note
     else:
         if body != report.get('input_body', report['body']):
             raise ValueError('result already journaled with a different body')
@@ -804,7 +811,7 @@ def _reconcile_result(c, args):
             thread_id = attempt['thread_id']
             to = 'run:' + lane.request['run']
             _sender_stopped(('--from', lane.terminal, '--to', to, '--type', 'status', '--thread-id', thread_id))
-            observed = _result_history(c, lane, thread_id, to, body)
+            observed = _result_history(c, lane, thread_id, to, _wire_body(report))
             report['reconciliation'] = {'main': caller, 'at': time.time(), 'history': observed}
             if observed['incomplete'] or observed['matching_message_id'] is None:
                 report['status'] = 'settled_by_main'

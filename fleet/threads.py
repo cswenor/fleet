@@ -4,11 +4,49 @@ import math
 import os
 from pathlib import Path
 import re
+import subprocess
+import sys
 import time
 import uuid
 from . import legacy_pad, snapshot, state
 from .commands import json_run, run, orca
 from .mailbox import request, MailboxError, send_with_receipt
+
+
+_OBJECT_ID = re.compile(r'(?<![0-9a-fA-F])[0-9a-f]{40}(?![0-9a-fA-F])')
+
+
+def _object_note(slot, body):
+    """Warn about unknown object IDs without making advisory Git failures fatal."""
+    ids = list(dict.fromkeys(_OBJECT_ID.findall(body)))
+    if not ids:
+        return ''
+    # A missing object in a partial clone must not trigger a network lookup.
+    env = {**os.environ, 'GIT_NO_LAZY_FETCH': '1', 'GIT_ALLOW_PROTOCOL': ''}
+    try:
+        batch = subprocess.run(
+            ['git', '--no-replace-objects', 'cat-file', '--batch-check'], cwd=slot,
+            input='\n'.join(ids) + '\n', text=True, capture_output=True, timeout=5, env=env)
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        return ''
+    if batch.returncode or batch.stderr:
+        return ''
+    rows = batch.stdout.splitlines()
+    if len(rows) != len(ids):
+        return ''
+    unknown = []
+    for oid, row in zip(ids, rows):
+        if row == oid + ' missing':
+            unknown.append(oid)
+        elif not row.startswith(oid + ' ') or len(row.split()) != 3:
+            return ''
+    if not unknown:
+        return ''
+    prefix = "Fleet: not found in the lane's repository: "
+    print(prefix + ', '.join(unknown)
+          + '\nCopy the value from the command that reads it, or name the repository it belongs to.',
+          file=sys.stderr)
+    return ('' if body.endswith('\n') else '\n') + prefix + ', '.join(unknown[:10])
 
 
 INBOX_LIMIT = 64
@@ -250,6 +288,7 @@ def question(c, ref, body, subject=None, *, payload=None):
         # Unique native subthread prevents a late answer to an old question/attempt
         # from being interpreted as the next decision. Pad is the canonical task thread.
         token = task['id'] + '/' + key + '/' + str(uuid.uuid4())
+        body += _object_note(attempt['slot'], body)
         q = {'thread_id': token, 'body': body, 'subject': subject or ref + ': decision',
              'status': 'sending'}
         attempt['questions'][token] = q
@@ -371,7 +410,7 @@ def result(c, ref, body):
         pad(c, ref, f"Pad-Ref: {ref}\nFleet task thread: {task['id']}\nAttempt: {key}\nBranch: {attempt['branch']}\nSlot: {attempt['slot']}\nResult: {body}")
         receipt = request(c, 'send', '--from', caller, '--to', 'run:' + c['coordinator']['run'],
                           '--type', 'status', '--thread-id', attempt.get('thread_id', task['id']),
-                          '--subject', ref + ': result', '--body', body)
+                          '--subject', ref + ': result', '--body', body + _object_note(attempt['slot'], body))
         attempt.update(settled=True, settled_at=time.time(), result=body)
         state.write(c, name, ledger)
         return {'thread_id': attempt.get('thread_id', task['id']), 'attempt': key,

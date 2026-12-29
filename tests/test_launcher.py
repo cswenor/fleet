@@ -172,8 +172,9 @@ class RestartTests(unittest.TestCase):
             f'{fixed} '
             'Never present copied, renamed or older files, pictures or results as new evidence. '
             'For each proof name the exact commit or build it was made with, and check that it is the one under test. '
-            'Only cite session, Run, and message numbers shown in a file or command output; claim a check by Main '
-            'or anyone else only when the message stating it is present. '
+            'Copy full commit and digest values, and session, Run and message numbers, '
+            'only from the command output that reads them. '
+            'Claim a check by Main or anyone else only when the message stating it is present. '
             f'{evidence_after_compaction}'
         )
         base = self.c

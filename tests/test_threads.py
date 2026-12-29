@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -368,6 +369,28 @@ class ThreadTests(unittest.TestCase):
         self.messages = [self.answer(q)]
         self.assertEqual(threads.wait(self.c, 'TASK-1', 1)['reply']['body'], 'approved')
         self.assertEqual(len(self.sent), 1)
+
+    def test_legacy_question_report_and_result_send_unknown_object_note(self):
+        subprocess.run(['git', 'init', '-q', self.temp.name], check=True)
+        self.open()
+        body = 'Evidence: 1234567890abcdef1234567890abcdef12345678'
+        wire = body + "\nFleet: not found in the lane's repository: 1234567890abcdef1234567890abcdef12345678"
+        self.enterContext(patch.object(threads, 'run', return_value='a' * 40 + '\n'))
+        for args in (
+            ['question', 'TASK-1', '--body', body],
+            ['report', 'TASK-1', '--kind', 'ci_failed', '--pr', '91', '--head', 'a' * 40, body],
+            ['result', 'TASK-1', '--body', body],
+        ):
+            with (patch('fleet.config.load', return_value=self.c), patch('sys.argv', ['fleet', 'thread', *args]),
+                  contextlib.redirect_stdout(io.StringIO()) as output,
+                  contextlib.redirect_stderr(io.StringIO()) as stderr):
+                self.assertEqual(cli.main(), 0, stderr.getvalue())
+            sent = dict(zip(self.sent[-1][::2], self.sent[-1][1::2]))
+            self.assertEqual(sent['--body'], wire)
+            self.assertIn('Copy the value from the command that reads it', stderr.getvalue())
+            if args[0] != 'result':
+                self.messages = [self.answer(json.loads(output.getvalue()))]
+                self.assertEqual(threads.wait(self.c, 'TASK-1', 1)['event'], 'reply')
 
     def test_report_and_result_help_require_acceptance_lines(self):
         phrase = (

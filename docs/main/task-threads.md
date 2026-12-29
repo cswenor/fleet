@@ -25,6 +25,10 @@ Orca can create a new message when it has no receipt.
 Previously sent supervisor lane-free notices still fence duplicate requests.
 The supervisor no longer sends or retries those notices.
 
+Main: Treat `Fleet: not found in the lane's repository:` at the end of a
+question, report, or result as a reminder to verify the listed values in the
+intended repository, not a send failure.
+
 Use reply/status for follow-ups in the pending native subthread, not a new
 direct question. **Main:** For every native `question`, run `orca orchestration
 reply --id MSG_ID --body '...'` with its exact ID. A one-line reply linking an
