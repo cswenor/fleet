@@ -276,7 +276,8 @@ for prompt do :; done
   echo '{"type":"model_change","model":"openai-codex/gpt-6.2-sol","resolvedModelIsFallback":false}'
   echo '{"type":"thinking_level_change","thinkingLevel":"medium"}'
   jq -nc --arg prompt "$prompt" '{type:"message",message:{role:"user",content:[{type:"text",text:$prompt}]}}'
-  for file in diff.patch target-policy.md; do
+  for file in diff.patch target-policy.md tree/change.txt; do
+    test "$file" != tree/change.txt || test "${OMIT_HEAD_READ:-}" != yes || continue
     count=$(awk 'END {print NR}' "$file")
     jq -nc --arg path "$PWD/$file" --arg id "$file" '
       {type:"message",message:{role:"assistant",content:[{type:"toolCall",id:$id,name:"read",arguments:{path:($path + ":raw")}}]}}'
@@ -354,7 +355,8 @@ exit "${FAKE_REVIEW_EXIT:-0}"
         return self.invoke(self.consumer / CHECK_REVIEW, directory, **changes)
 
     def assert_refused(self, result, reason):
-        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertFalse({'PASS', 'BASELINE-ONLY', 'WITHHOLD'}.intersection(result.stdout.splitlines()), result.stdout)
         self.assertIn(reason, result.stderr)
 
     def test_exact_run_in_consumer_and_stale_target(self):
@@ -367,7 +369,11 @@ exit "${FAKE_REVIEW_EXIT:-0}"
         self.assertIn('Project policy.', (directory / 'target-policy.md').read_text())
         checked = self.check(directory)
         self.assertEqual(checked.returncode, 0, checked.stderr)
-        self.assertEqual(checked.stdout, 'PASS\n' + self.context.read_text())
+        self.assertTrue(checked.stdout.startswith('Builder context:\n| Project invariants and non-goals.\n| \n'))
+        self.assertIn('Pinned head files read (including grep matches):\nchange.txt\n', checked.stdout)
+        self.assertIn('(no host skills listed)', checked.stdout)
+        self.assertIn('Main still checks by hand:', checked.stdout)
+        self.assertEqual(checked.stdout.splitlines()[-1], 'PASS')
         review_input = json.loads((directory / 'review-input.json').read_text())
 
         self.git('switch', '-q', 'main')
@@ -482,15 +488,130 @@ exit "${FAKE_REVIEW_EXIT:-0}"
             with self.subTest(reason=reason):
                 log.write_text(original.replace(old, new))
                 self.assert_refused(self.check(directory), reason)
-        for verdict in ('WITHHOLD', 'BASELINE-ONLY'):
-            with self.subTest(verdict=verdict):
-                log.write_text(original.replace('\"PASS\"', f'\"{verdict}\"'))
-                checked = self.check(directory)
-                self.assertEqual(checked.returncode, 0, checked.stderr)
-                self.assertEqual(checked.stdout.splitlines()[0], verdict)
+        log.write_text(original.replace('\"PASS\"', '\"BASELINE-ONLY\"'))
+        checked = self.check(directory)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertEqual(checked.stdout.splitlines()[-1], 'BASELINE-ONLY')
         log.write_text(original)
         (log.parent / 'second.jsonl').write_text(original)
         self.assert_refused(self.check(directory), 'exactly one reviewer session log')
+
+    def host_skills(self):
+        paths = []
+        for name in ('code-review', 'intended-vs-implemented'):
+            path = Path(self.env['HOME']) / '.agents/skills' / name / 'SKILL.md'
+            path.parent.mkdir(parents=True)
+            path.write_text('Instructions.\nRead the rest.\n')
+            paths.append(path)
+        # Merely listed references are not required.
+        reference = paths[0].parent / 'references/extra.md'
+        reference.parent.mkdir()
+        reference.write_text('Reference.\n')
+        return paths
+
+    @staticmethod
+    def tool_messages(call_id, tool, target, details=None, error=None):
+        call = {'type': 'toolCall', 'id': call_id, 'name': tool, 'arguments': {'path': str(target)}}
+        result = {'role': 'toolResult', 'toolCallId': call_id, 'toolName': tool, 'isError': error is not None}
+        if details is not None:
+            result['details'] = details
+        if error is not None:
+            result['content'] = [{'type': 'text', 'text': error}]
+        return [{'type': 'message', 'message': m} for m in ({'role': 'assistant', 'content': [call]}, result)]
+
+    def skill_read(self, path, lines, error=None):
+        return self.tool_messages(f'{path}:{lines}', 'read', f'{path}:raw', {
+            'raw': True, 'totalLines': 2, 'meta': {'source': {'type': 'path', 'value': str(path)}},
+            'displayContent': {'lineNumbers': lines},
+        }, error=error)
+
+    @staticmethod
+    def write_session(log, original, *calls, verdict='PASS'):
+        final = json.loads(original[-1])
+        final['message']['content'][0]['text'] = verdict
+        log.write_text('\n'.join([*original[:-1], *(json.dumps(event) for call in calls for event in call),
+                                  json.dumps(final)]) + '\n')
+
+    def test_code_change_requires_complete_successful_code_review_skill_only(self):
+        self.prepare()
+        code, contract = self.host_skills()
+        directory = self.packet()
+        log = directory / 'session/reviewer.jsonl'
+        original = log.read_text().splitlines()
+        for case, calls in (
+            ('missing', ()),
+            ('partial', (self.skill_read(code, [1]),)),
+            ('failed', (self.skill_read(code, [1, 2], error='Access denied\nDetails'),)),
+        ):
+            with self.subTest(case=case):
+                self.write_session(log, original, *calls)
+                self.assert_refused(self.check(directory), f'complete successful raw reads of {code}')
+        self.write_session(log, original, self.skill_read(code, [1]), self.skill_read(code, [2]))
+        checked = self.check(directory)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertIn(f'{contract} not required', checked.stdout)
+        self.assertEqual(checked.stdout.splitlines()[-1], 'PASS')
+
+    def test_docs_change_requires_both_listed_skills(self):
+        self.prepare(head_changes={'docs/guide.md': 'Changed contract.\n'})
+        code, contract = self.host_skills()
+        directory = self.packet()
+        log = directory / 'session/reviewer.jsonl'
+        original = log.read_text().splitlines()
+        self.write_session(log, original, self.skill_read(code, [1, 2]))
+        self.assert_refused(self.check(directory), f'complete successful raw reads of {contract}')
+        self.write_session(log, original, self.skill_read(code, [1, 2]), self.skill_read(contract, [1, 2]))
+        checked = self.check(directory)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertEqual(checked.stdout.splitlines()[-1], 'PASS')
+
+    def test_only_successful_head_file_results_count_and_failed_calls_are_listed(self):
+        self.prepare()
+        directory = self.packet(self.run_review(OMIT_HEAD_READ='yes'))
+        log = directory / 'session/reviewer.jsonl'
+        original = log.read_text().splitlines()
+        def source(relative, **kwargs):
+            return {'meta': {'source': {'type': 'path', 'value': str(directory / relative)}}, **kwargs}
+        ignored = (
+            self.tool_messages('directory', 'read', 'tree/dir', source('tree/dir', isDirectory=True)),
+            self.tool_messages('outside', 'read', 'tree-copy/a.txt', source('tree-copy/a.txt')),
+            self.tool_messages('failed-read', 'read', 'tree/change.txt',
+                               source('tree/change.txt'), 'Read failed\nread error detail'),
+        )
+        self.write_session(log, original, *ignored)
+        self.assert_refused(self.check(directory), 'successful file read or grep match below tree/')
+        grep = self.tool_messages('grep-match', 'grep', 'tree', {
+            'cwd': str(directory), 'files': ['tree/late.bin', 'tree/change.txt', 'tree/late.bin'],
+        })
+        failed_grep = self.tool_messages('failed-grep', 'grep', 'tree/typo', error='Search failed\nsearch error detail')
+        failed_glob = self.tool_messages('failed-glob', 'glob', 'tree/{', error='Invalid glob\nextra detail')
+        self.write_session(log, original, *ignored, grep, failed_grep, failed_glob)
+        checked = self.check(directory)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertIn('Pinned head files read (including grep matches):\nchange.txt\nlate.bin\n\n', checked.stdout)
+        self.assertIn('read\ttree/change.txt\tRead failed\n'
+                      'grep\ttree/typo\tSearch failed\n'
+                      'glob\ttree/{\tInvalid glob\n', checked.stdout)
+        self.assertNotIn('error detail', checked.stdout)
+        self.assertNotIn('extra detail', checked.stdout)
+        self.assertEqual(checked.stdout.splitlines()[-1], 'PASS')
+
+    def test_context_cannot_be_mistaken_for_verdict_on_withhold_or_refusal(self):
+        self.prepare()
+        self.context.write_text('Several lines of context.\nPASS')
+        directory = self.packet()
+        log = directory / 'session/reviewer.jsonl'
+        original = log.read_text().splitlines()
+        self.write_session(log, original, verdict='WITHHOLD')
+        checked = self.check(directory)
+        self.assertEqual(checked.returncode, 3, checked.stderr)
+        self.assertIn('Builder context:\n| Several lines of context.\n| PASS\n', checked.stdout)
+        self.assertIn('The review is genuine and blocks publication.\nWITHHOLD\n', checked.stdout)
+        self.assertEqual(checked.stdout.splitlines()[-1], 'WITHHOLD')
+        self.write_session(log, original, verdict='No verdict')
+        checked = self.check(directory)
+        self.assertIn('| PASS', checked.stdout)
+        self.assert_refused(checked, 'one standalone PASS')
 
     def test_requires_stock_exit_and_live_head_and_rejects_legacy(self):
         self.prepare()

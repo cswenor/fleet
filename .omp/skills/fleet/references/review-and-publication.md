@@ -60,21 +60,25 @@ GitHub.com repository before checking.
 bash "$review_tools/check-review.sh" "$REVIEW_DIR"
 ```
 
-Require exit zero, the applicable verdict, and matching PR, target, head and
-session. The check verifies the scripts and packet, exact prompt and session,
-Sol medium without fallback, reviewer exit, complete patch and policy reads,
-final standalone verdict and live target/head. Exit zero on `WITHHOLD` verifies
-the evidence, not permission to publish. After the pinned target adopts these
-tools, hand-run reviews and old receipts no longer count. An older folder can
-be inspected for diagnosis; rerun to qualify.
+Require exit zero, an eligible verdict, and matching PR, target, head and
+session. The checker verifies the pinned packet, exact prompt, Sol medium
+without fallback, reviewer exit, complete raw patch, policy and applicable skill
+reads, at least one pinned head file read or grep match, and live target/head.
+It requires listed `code-review` always and listed `intended-vs-implemented`
+for changes to `*.md`, `.omp/`, `.github/`, `AGENTS.md` or `templates/` paths.
+Unlisted skills fall back to the bundled policy.
 
-Main reads the full printed context and matches it to the current brief. Check
-the actual findings and relevant head reads; require successful reads of listed
-applicable `SKILL.md` files (both for docs, policy or contracts; otherwise
-`code-review` only). An unlisted skill falls back to the prompt, not a failed
-listed read. The overlay and tool flags disable discovery, fallback, advisors
-and delegation; they are not an OS sandbox. Do not resume or override the run.
-A changed brief requires a fresh review even without a new head.
+The last stdout line is the verified verdict. Exit 0 means `PASS` or
+`BASELINE-ONLY`; exit 3 means a genuine `WITHHOLD` that blocks publication.
+Exit 1 is refusal with no verdict line. Hand-run reviews and old receipts
+do not qualify after adoption; inspect for diagnosis and rerun to qualify.
+
+Main checks printed context against the current brief, the findings, whether
+the list covers necessary head files, whether failed calls left evidence gaps,
+and required green CI on that exact head. Failed calls alone do not refuse.
+The overlay and tool flags disable discovery, fallback, advisors and delegation;
+they are not an OS sandbox. Do not resume or override the run. A changed brief
+requires fresh review even without a new head.
 
 ### Apply both publication gates
 
