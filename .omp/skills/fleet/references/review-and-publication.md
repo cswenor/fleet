@@ -10,7 +10,8 @@ describes the stock behavior.
 
 Use this route only when the [pinned policy](review-policy.md#choose-the-independent-reviewer)
 requires local independent review. Projects using only the Review App skip it.
-Use Bash, Git 2.41+, jq, gh and stock omp on Linux or macOS; no Python runner.
+Use Bash, Git 2.41+, jq, gh, stock omp and system `iconv` on Linux or macOS;
+no Python runner.
 
 Set `REVIEW_REPO` from Fleet config or the intended GitHub.com PR, `PR_NUMBER`
 from that PR, and `REVIEW_TARGET_BRANCH` from project policy or Main, **not**
@@ -62,8 +63,9 @@ bash "$review_tools/check-review.sh" "$REVIEW_DIR"
 
 Require exit zero, an eligible verdict, and matching PR, target, head and
 session. The checker verifies the pinned packet, exact prompt, Sol medium
-without fallback, reviewer exit, complete raw patch, policy and applicable skill
-reads, at least one pinned head file read or grep match, and live target/head.
+without fallback, reviewer exit, that the patch, policy and applicable skill
+files were shown in full, at least one pinned head file read or grep match,
+and live target/head. It compares shown lines with the files and names unproved ranges.
 It requires listed `code-review` always and listed `intended-vs-implemented`
 for changes to `*.md`, `.omp/`, `.github/`, `AGENTS.md` or `templates/` paths.
 Unlisted skills fall back to the bundled policy.

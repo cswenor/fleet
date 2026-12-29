@@ -144,6 +144,7 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 **TASK-699:** The [pinned review checker](../.omp/skills/fleet/references/review-and-publication.md#run-and-check-independent-review)
 lists binary patch summaries so Main can catch text changes hidden by Git.
 It also shows sibling review runs for the same head so Main can spot retries.
+It compares shown lines with the files and names any unproved line ranges.
 The manual checks call out threat-model, attributes and contract coverage.
 Review eligibility, CI and merge authorization are unchanged.
 

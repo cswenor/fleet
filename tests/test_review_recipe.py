@@ -278,14 +278,18 @@ for prompt do :; done
   echo '{"type":"thinking_level_change","thinkingLevel":"medium"}'
   jq -nc --arg prompt "$prompt" '{type:"message",message:{role:"user",content:[{type:"text",text:$prompt}]}}'
   for file in diff.patch target-policy.md tree/change.txt; do
+    test "$file" != diff.patch || test "${OMIT_PATCH_READ:-}" != yes || continue
     test "$file" != tree/change.txt || test "${OMIT_HEAD_READ:-}" != yes || continue
     count=$(awk 'END {print NR}' "$file")
-    jq -nc --arg path "$PWD/$file" --arg id "$file" '
-      {type:"message",message:{role:"assistant",content:[{type:"toolCall",id:$id,name:"read",arguments:{path:($path + ":raw")}}]}}'
-    jq -nc --arg path "$PWD/$file" --arg id "$file" --argjson count "$count" '
+    jq -nc --arg path "$PWD/$file" --arg id "$file" --argjson raw "${FAKE_READ_RAW:-true}" '
+      {type:"message",message:{role:"assistant",content:[{type:"toolCall",id:$id,name:"read",
+        arguments:{path:($path + if $raw then ":raw" else "" end)}}]}}'
+    jq -nc --arg path "$PWD/$file" --arg id "$file" --argjson count "$count" \
+      --argjson raw "${FAKE_READ_RAW:-true}" --rawfile shown "$file" '
       {type:"message",message:{role:"toolResult",toolName:"read",toolCallId:$id,isError:false,
-        details:{raw:true,totalLines:$count,meta:{source:{type:"path",value:$path}},
-          displayContent:{lineNumbers:[range(1;$count+1)]}}}}'
+        content:[{type:"text",text:$shown}],
+        details:{raw:$raw,totalLines:$count,meta:{source:{type:"path",value:$path}},
+          displayContent:{text:$shown,lineNumbers:[range(1;$count+1)]}}}}'
   done
   echo '{"type":"message","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"PASS"}]}}'
 } > session/reviewer.jsonl
@@ -557,8 +561,8 @@ exit "${FAKE_REVIEW_EXIT:-0}"
             ('gpt-6.2-sol', 'another-model', 'model was not exclusively Sol'),
             ('\"resolvedModelIsFallback\":false', '\"resolvedModelIsFallback\":true', 'model was not exclusively Sol'),
             ('\"medium\"', '\"high\"', 'thinking was not exclusively medium'),
-            ('\"toolCallId\":\"target-policy.md\"', '\"toolCallId\":\"unmatched\"', 'complete successful raw reads of target-policy.md'),
-            ('\"toolCallId\":\"diff.patch\"', '\"toolCallId\":\"unmatched\"', 'complete successful reads of diff.patch'),
+            ('\"toolCallId\":\"target-policy.md\"', '\"toolCallId\":\"unmatched\"', 'target-policy.md: lines 1-'),
+            ('\"toolCallId\":\"diff.patch\"', '\"toolCallId\":\"unmatched\"', 'diff.patch: lines 1-'),
             ('\"PASS\"', '\"No verdict\"', 'one standalone PASS'),
         ):
             with self.subTest(reason=reason):
@@ -586,20 +590,22 @@ exit "${FAKE_REVIEW_EXIT:-0}"
         return paths
 
     @staticmethod
-    def tool_messages(call_id, tool, target, details=None, error=None):
+    def tool_messages(call_id, tool, target, details=None, error=None, shown=None):
         call = {'type': 'toolCall', 'id': call_id, 'name': tool, 'arguments': {'path': str(target)}}
         result = {'role': 'toolResult', 'toolCallId': call_id, 'toolName': tool, 'isError': error is not None}
         if details is not None:
             result['details'] = details
-        if error is not None:
-            result['content'] = [{'type': 'text', 'text': error}]
+        if error is not None or shown is not None:
+            result['content'] = [{'type': 'text', 'text': error if error is not None else shown}]
         return [{'type': 'message', 'message': m} for m in ({'role': 'assistant', 'content': [call]}, result)]
 
-    def skill_read(self, path, lines, error=None):
-        return self.tool_messages(f'{path}:{lines}', 'read', f'{path}:raw', {
-            'raw': True, 'totalLines': 2, 'meta': {'source': {'type': 'path', 'value': str(path)}},
-            'displayContent': {'lineNumbers': lines},
-        }, error=error)
+    def file_read(self, path, numbers, *, raw=False, error=None, displayed=None, delivered=None):
+        lines = path.read_text().removesuffix('\n').split('\n')
+        text = '\n'.join(lines[n - 1] for n in numbers) if displayed is None else displayed
+        return self.tool_messages(f'{path}:{numbers}', 'read', f'{path}:raw' if raw else path, {
+            'raw': raw, 'totalLines': len(lines), 'meta': {'source': {'type': 'path', 'value': str(path)}},
+            'displayContent': {'lineNumbers': list(numbers), 'text': text},
+        }, error=error, shown=text if delivered is None else delivered)
 
     @staticmethod
     def write_session(log, original, *calls, verdict='PASS'):
@@ -607,6 +613,45 @@ exit "${FAKE_REVIEW_EXIT:-0}"
         final['message']['content'][0]['text'] = verdict
         log.write_text('\n'.join([*original[:-1], *(json.dumps(event) for call in calls for event in call),
                                   json.dumps(final)]) + '\n')
+
+    def test_content_coverage_accepts_overlapping_ordinary_reads_but_not_shortened_lines(self):
+        long_line = 'first ' + 'x' * 6000 + ' last'
+        self.prepare(head_changes={'change.txt': long_line + '\n'})
+        directory = self.packet(self.run_review(OMIT_PATCH_READ='yes', FAKE_READ_RAW='false'))
+        patch = directory / 'diff.patch'
+        lines = patch.read_text().removesuffix('\n').split('\n')
+        long_n = lines.index('+' + long_line) + 1
+        log = directory / 'session/reviewer.jsonl'
+        original = log.read_text().splitlines()
+        first = self.file_read(patch, range(1, long_n))
+        last = self.file_read(patch, range(long_n + 1, len(lines) + 1))
+        complete = self.file_read(patch, range(long_n - 1, len(lines) + 1))
+        self.write_session(log, original, first, complete)
+        checked = self.check(directory)
+        self.assertEqual(0, checked.returncode, checked.stderr)
+        self.assertEqual('PASS', checked.stdout.splitlines()[-1])
+
+        shortened = '+' + long_line[:768] + '…'
+        for raw, displayed_short in ((False, True), (True, True), (False, False)):
+            with self.subTest(raw=raw, displayed_short=displayed_short):
+                cut = self.file_read(patch, [long_n], raw=raw,
+                                     displayed=shortened if displayed_short else None, delivered=shortened)
+                self.write_session(log, original, first, cut, last)
+                self.assert_refused(self.check(directory), f'diff.patch: lines {long_n} not proved')
+
+    def test_content_coverage_refuses_same_length_skill_change_after_read(self):
+        self.prepare()
+        skill, _ = self.host_skills()
+        skill.write_bytes(b'Instructions.\r\nRead the rest.\r\n')
+        directory = self.packet()
+        log = directory / 'session/reviewer.jsonl'
+        original = log.read_text().splitlines()
+        shown = self.file_read(skill, [1, 2], raw=True, displayed='Instructions.\r\nRead the rest.\r\n',
+                               delivered='Instructions.\nRead the rest.\n')
+        self.write_session(log, original, shown)
+        self.assertEqual(0, self.check(directory).returncode)
+        skill.write_bytes(b'Instructions.\r\nRead the next.\r\n')
+        self.assert_refused(self.check(directory), f'{skill}: lines 2 not proved')
 
     def test_code_change_requires_complete_successful_code_review_skill_only(self):
         self.prepare()
@@ -616,13 +661,13 @@ exit "${FAKE_REVIEW_EXIT:-0}"
         original = log.read_text().splitlines()
         for case, calls in (
             ('missing', ()),
-            ('partial', (self.skill_read(code, [1]),)),
-            ('failed', (self.skill_read(code, [1, 2], error='Access denied\nDetails'),)),
+            ('partial', (self.file_read(code, [1]),)),
+            ('failed', (self.file_read(code, [1, 2], error='Access denied\nDetails'),)),
         ):
             with self.subTest(case=case):
                 self.write_session(log, original, *calls)
-                self.assert_refused(self.check(directory), f'complete successful raw reads of {code}')
-        self.write_session(log, original, self.skill_read(code, [1]), self.skill_read(code, [2]))
+                self.assert_refused(self.check(directory), f'{code}: lines')
+        self.write_session(log, original, self.file_read(code, [1]), self.file_read(code, [2]))
         checked = self.check(directory)
         self.assertEqual(checked.returncode, 0, checked.stderr)
         self.assertIn(f'{contract} not required', checked.stdout)
@@ -634,9 +679,9 @@ exit "${FAKE_REVIEW_EXIT:-0}"
         directory = self.packet()
         log = directory / 'session/reviewer.jsonl'
         original = log.read_text().splitlines()
-        self.write_session(log, original, self.skill_read(code, [1, 2]))
-        self.assert_refused(self.check(directory), f'complete successful raw reads of {contract}')
-        self.write_session(log, original, self.skill_read(code, [1, 2]), self.skill_read(contract, [1, 2]))
+        self.write_session(log, original, self.file_read(code, [1, 2]))
+        self.assert_refused(self.check(directory), f'{contract}: lines 1-2 not proved')
+        self.write_session(log, original, self.file_read(code, [1, 2]), self.file_read(contract, [1, 2]))
         checked = self.check(directory)
         self.assertEqual(checked.returncode, 0, checked.stderr)
         self.assertEqual(checked.stdout.splitlines()[-1], 'PASS')
