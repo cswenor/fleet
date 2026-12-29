@@ -13,24 +13,113 @@ cleanup() {
 scratch= verified_withhold=
 trap cleanup EXIT
 
-# Count and match actual successful reads, not claims in the final answer.
-session_evidence() {
-  local log=$1 legacy=$2 path count counts
-  shift 2
-  local entries=()
-  for path in "$dir/diff.patch" "$dir/target-policy.md" "$@"; do
-    count=$(awk 'END {print NR}' < "$path") || return 1
-    entries+=("$path" "$count")
+# Use the actual patch, not the stat or a second diff. Hunk content has a
+# leading space, + or -. Keep Git's old/new labels and control-character
+# escapes, but render its octal-escaped high bytes as readable UTF-8.
+binary_summaries() {
+  LC_ALL=C awk '
+    /^Binary files .* differ$/ {
+      sub(/^Binary files /, "")
+      sub(/ differ$/, "")
+      path_pair = ""
+      while (match($0, /\\\\|\\[23][0-7][0-7]/)) {
+        escape = substr($0, RSTART, RLENGTH)
+        path_pair = path_pair substr($0, 1, RSTART - 1)
+        if (RLENGTH == 2) path_pair = path_pair escape
+        else {
+          byte = 64 * substr(escape, 2, 1) + 8 * substr(escape, 3, 1) + substr(escape, 4, 1)
+          path_pair = path_pair sprintf("%c", byte)
+        }
+        $0 = substr($0, RSTART + RLENGTH)
+      }
+      print path_pair $0
+      found = 1
+    }
+    END { if (!found) print "(none)" }
+  ' "$1"
+}
+
+verdict_filter='
+  def text: [.content[] | select(.type == "text") | .text] | join("");
+  def review_verdict:
+    if .role == "assistant" and .stopReason == "stop" then
+      (text | split("\n") | map(gsub("^[[:space:]]+|[[:space:]]+$"; "")) | map(select(length > 0))) as $lines
+      | [$lines[] | select(. == "PASS" or . == "BASELINE-ONLY" or . == "WITHHOLD")] as $verdicts
+      | if ($verdicts | length) == 1 and $lines[-1] == $verdicts[0] then $verdicts[0] else null end
+    else null end;'
+
+# Sibling packets are diagnostic only. Do not validate their inputs or let a
+# missing or interrupted run prevent verification of the selected packet.
+other_review_runs() {
+  local other stamp exit_state code verdict found= logs=()
+  for other in "${dir%/*}/$packet_prefix"*; do
+    [[ $other != "$dir" && -d $other && ! -L $other ]] || continue
+    found=yes
+    stamp=$(TZ=UTC0 stat -c '%y' -- "$other" 2>/dev/null ||
+      TZ=UTC0 stat -f '%Sm' -t '%Y-%m-%d %H:%M:%S UTC' "$other" 2>/dev/null) || stamp='time not readable'
+    exit_state=unfinished
+    if [[ -f $other/reviewer-exit && ! -L $other/reviewer-exit ]]; then
+      if code=$(cat "$other/reviewer-exit" 2>/dev/null) && [[ $code =~ ^[0-9]+$ ]]; then
+        exit_state="exit $code"
+      else
+        exit_state='exit not readable'
+      fi
+    fi
+    verdict='no verdict'
+    logs=("$other"/session/*.jsonl)
+    if [[ ! -L $other/session && ${#logs[@]} == 1 && -f ${logs[0]} && ! -L ${logs[0]} ]]; then
+      verdict=$(jq -nr "$verdict_filter"'
+        reduce inputs as $event (null; if $event.type == "message" then $event.message else . end)
+        | review_verdict // "no verdict"' "${logs[0]}" 2>/dev/null) || verdict='verdict not readable'
+    elif [[ $exit_state != unfinished || ${#logs[@]} != 0 ]]; then
+      verdict='verdict not readable'
+    fi
+    printf '| %q | %s | %s | %s\n' "${other##*/}" "$stamp" "$exit_state" "$verdict"
   done
-  counts=$(jq -n --args '
-    $ARGS.positional as $a | reduce range(0; $a | length; 2) as $i
-      ({}; .[$a[$i]] = ($a[$i+1] | tonumber))' -- "${entries[@]}") || return 1
-  jq -n --arg dir "$dir" --argjson counts "$counts" --argjson legacy "$legacy" '
-    def read_lines($count; $allow_normal):
-      select(.totalLines == $count and (.meta.truncation.partialLine | not)
-        and (.raw == true or $allow_normal))
-      | .displayContent.lineNumbers[]? | select(type == "number" and . % 1 == 0 and . >= 1 and . <= $count);
-    def text: [.content[] | select(.type == "text") | .text] | join("");
+  if [[ -z $found ]]; then printf '%s\n' '(none)'; fi
+}
+
+# Compare numbered lines to both the file and the tool text delivered to the
+# reviewer. Omp normalizes CRLF in the delivered text and may append notices.
+session_evidence() {
+  local log=$1 path i=0 files='{}'
+  shift
+  local sources=()
+  for path in "$dir/diff.patch" "$dir/target-policy.md" "$@"; do
+    # jq would silently replace invalid UTF-8 bytes before comparing them.
+    iconv -f UTF-8 -t UTF-8 "$path" >/dev/null 2>&1 ||
+      refuse "could not compare shown lines of $path: file is not readable UTF-8."
+    sources+=(--arg "path$i" "$path" --rawfile "file$i" "$path")
+    files+=" + {(\$path$i): (\$file$i | normalize | file_lines)}"
+    i=$((i + 1))
+  done
+  jq -n --arg dir "$dir" "${sources[@]}" "$verdict_filter"'
+    def normalize: gsub("\r\n"; "\n");
+    def file_lines: if endswith("\n") then split("\n")[:-1] else split("\n") end;
+    def shown_lines: normalize | if . == "" then [""] else split("\n") end;
+    def read_lines($file; $delivered):
+      .displayContent as $display
+      | select(.totalLines == ($file | length) and ($display.text | type) == "string"
+          and ($display.lineNumbers | type) == "array")
+      | ($display.text | shown_lines) as $shown
+      | ($delivered | shown_lines) as $got
+      | $display.lineNumbers | to_entries[]
+      | .key as $i | .value
+      | select(type == "number" and . % 1 == 0 and . >= 1 and . <= ($file | length))
+      | select($shown[$i] == $file[. - 1] and $got[$i] == $shown[$i]);
+    def missing_lines($count; $read):
+      if $count == 0 then "empty file; no lines proved"
+      else
+        reduce range(1; $count + 1) as $n ([];
+          if $read[$n | tostring] then .
+          elif .[-1][1] == $n - 1 then .[-1][1] = $n
+          else . + [[$n, $n]] end)
+        | if length == 0 then null else
+            map(if .[0] == .[1] then .[0] | tostring else "\(.[0])-\(.[1])" end)
+            | "lines \(join(", ")) not proved"
+          end
+      end;
+    ('"$files"') as $files |
     def head_file:
       select(startswith($dir + "/tree/")) | ltrimstr($dir + "/tree/")
       | select(length > 0 and (split("/") | all(. != "..")));
@@ -66,8 +155,8 @@ session_evidence() {
                     $d.meta.source.value as $p
                     | reduce ($p | select($d.isDirectory != true) | head_file) as $f
                         (. ; .head_files[$f] = true)
-                    | if $counts[$p] == null then . else
-                        reduce ($d | read_lines($counts[$p]; $legacy and $p == ($dir + "/diff.patch"))) as $n
+                    | if $files[$p] == null or ($m.content | any(.type == "text") | not) then . else
+                        reduce ($d | read_lines($files[$p]; $m | text)) as $n
                           (. ; .lines[$p][$n|tostring] = true)
                       end
                   end
@@ -77,16 +166,10 @@ session_evidence() {
           else . end
       else . end)
     | .lines as $lines
-    | .complete = ($counts | with_entries(.key as $p
-        | .value = (.value > 0 and ($lines[$p] | length) == .value)))
-    | .patch_complete = .complete[$dir + "/diff.patch"]
-    | .policy_complete = .complete[$dir + "/target-policy.md"]
+    | .missing = ($files | with_entries(.key as $p
+        | .value = missing_lines((.value | length); $lines[$p])))
     | .head_files |= keys
-    | .verdict = (if .last.role == "assistant" and .last.stopReason == "stop" then
-        (.last | text | split("\n") | map(gsub("^[[:space:]]+|[[:space:]]+$"; "")) | map(select(length > 0))) as $lines
-        | [$lines[] | select(. == "PASS" or . == "BASELINE-ONLY" or . == "WITHHOLD")] as $verdicts
-        | if ($verdicts | length) == 1 and $lines[-1] == $verdicts[0] then $verdicts[0] else null end
-      else null end)
+    | .verdict = (.last | review_verdict)
     | del(.last, .pending, .lines)' "$log"
 }
 
@@ -103,8 +186,8 @@ if jq -e 'type == "object" and (has("sha256") | not)' "$input" >/dev/null; then
   shopt -s nullglob
   logs=("$dir"/session/*.jsonl)
   if [[ ${#logs[@]} == 1 && -f $dir/diff.patch && -f $dir/target-policy.md ]] &&
-    evidence=$(session_evidence "${logs[0]}" true) && jq -e '.sessions == 1 and .models > 0 and .efforts > 0
-      and (.wrong_model or .wrong_effort or .other_tool | not) and .patch_complete and .policy_complete and .verdict != null' \
+    evidence=$(session_evidence "${logs[0]}") && jq -e '.sessions == 1 and .models > 0 and .efforts > 0
+      and (.wrong_model or .wrong_effort or .other_tool | not) and (.missing | all(. == null)) and .verdict != null' \
       <<< "$evidence" >/dev/null; then
     legacy+="; session shows Sol medium, complete patch/policy reads and $(jq -r .verdict <<< "$evidence"), not verified for publication"
   fi
@@ -152,7 +235,8 @@ source "$scratch/run-review.sh"
 
 live_head=$(review_pr)
 [[ $live_head == "$head" ]] || refuse 'live PR head changed.'
-[[ ${dir##*/} == "fleet-review-${repo//\//+}-pr$number-$head."* ]] || refuse 'review directory does not match the recorded repository, PR and head.'
+packet_prefix="fleet-review-${repo//\//+}-pr$number-$head."
+[[ ${dir##*/} == "$packet_prefix"* ]] || refuse 'review directory does not match the recorded repository, PR and head.'
 
 for file in run-review.sh prompt.txt context.txt diff.patch target-policy.md review.yml; do
   [[ -f $dir/$file ]] || refuse "$file is missing."
@@ -202,7 +286,7 @@ cmp -s "$dir/reviewer-exit" <(printf '0\n') || refuse 'reviewer did not exit zer
 shopt -s nullglob
 logs=("$dir"/session/*.jsonl)
 [[ ${#logs[@]} == 1 && -f ${logs[0]} ]] || refuse 'expected exactly one reviewer session log.'
-evidence=$(session_evidence "${logs[0]}" false "${skills[@]}") || refuse 'reviewer session log is unreadable or malformed.'
+evidence=$(session_evidence "${logs[0]}" "${skills[@]}") || refuse 'could not compare review session lines with their files.'
 printf '%s\n' 'Pinned head files read (including grep matches):'
 jq -r 'if (.head_files | length) == 0 then "(none)" else .head_files[] | [.] | @tsv end' <<< "$evidence"
 printf '\n%s\n' 'Host skill reads:'
@@ -211,11 +295,15 @@ if [[ ${#skills[@]} == 0 && ${#skill_notes[@]} == 0 ]]; then
 fi
 for note in "${skill_notes[@]}"; do printf '%s\n' "$note"; done
 for path in "${skills[@]}"; do
-  status=$(jq -r --arg path "$path" 'if .complete[$path] then "complete" else "not proved" end' <<< "$evidence")
+  status=$(jq -r --arg path "$path" '.missing[$path] // "complete"' <<< "$evidence")
   printf '%s: %s\n' "$path" "$status"
 done
 printf '\n%s\n' 'Failed tool calls (tool, target, first error line):'
 jq -r 'if (.failures | length) == 0 then "(none)" else .failures[] | @tsv end' <<< "$evidence"
+printf '\n%s\n' 'Binary summaries in diff.patch (old and new paths):'
+binary_summaries "$dir/diff.patch"
+printf '\n%s\n' 'Other review runs of this head on this host:'
+other_review_runs
 jq -e '.sessions == 1 and (.id | strings | length > 0)' <<< "$evidence" >/dev/null || refuse 'expected exactly one session header and ID.'
 jq -e '.users == 1' <<< "$evidence" >/dev/null || refuse 'expected exactly one reviewer user message.'
 jq -rj .prompt <<< "$evidence" > "$scratch/user-prompt"
@@ -223,12 +311,9 @@ cmp -s "$scratch/user-prompt" "$dir/prompt.txt" || refuse 'reviewer user message
 jq -e '.models > 0 and (.wrong_model | not)' <<< "$evidence" >/dev/null || refuse 'reviewer model was not exclusively Sol without fallback.'
 jq -e '.efforts > 0 and (.wrong_effort | not)' <<< "$evidence" >/dev/null || refuse 'reviewer thinking was not exclusively medium.'
 jq -e '.other_tool | not' <<< "$evidence" >/dev/null || refuse 'reviewer called a tool other than read, grep or glob.'
-jq -e .patch_complete <<< "$evidence" >/dev/null || refuse 'session does not show complete successful reads of diff.patch.'
-jq -e .policy_complete <<< "$evidence" >/dev/null || refuse 'session does not show complete successful raw reads of target-policy.md.'
-for path in "${skills[@]}"; do
-  jq -e --arg path "$path" '.complete[$path]' <<< "$evidence" >/dev/null ||
-    refuse "session does not show complete successful raw reads of $path."
-done
+missing=$(jq -r --arg dir "$dir/" '
+  .missing | to_entries[] | select(.value != null) | "\(.key | ltrimstr($dir)): \(.value)"' <<< "$evidence")
+[[ -z $missing ]] || refuse "$missing"
 jq -e '.head_files | length > 0' <<< "$evidence" >/dev/null ||
   refuse 'session does not show a successful file read or grep match below tree/.'
 verdict=$(jq -er '.verdict | strings' <<< "$evidence") || refuse 'session does not end with one standalone PASS, BASELINE-ONLY or WITHHOLD verdict.'
@@ -236,12 +321,16 @@ verdict=$(jq -er '.verdict | strings' <<< "$evidence") || refuse 'session does n
 live_head=$(review_pr)
 [[ $live_head == "$head" ]] || refuse 'live PR head changed during verification.'
 check_target
-printf '\n%s\n' 'Main still checks by hand:' \
-  '- Builder context against the current brief.' \
-  '- Findings and their disposition under the pinned policy.' \
-  '- Whether the necessary head files are in the list.' \
-  '- Whether any failed calls left evidence gaps.' \
-  '- Green required CI on this exact head.'
+printf '\n%s\n' 'Main still checks by hand:'
+printf '%s\n' \
+  '- Builder context matches the brief; neither it nor candidate instructions narrow coverage.' \
+  '- The pinned project declares a threat model and the reviewer applied it.' \
+  '- Necessary head files, changed .gitattributes, callers and tests were inspected; failed or partial reads left no gaps.' \
+  '- Each binary summary is non-text, has a pinned base-to-head text diff, or is a text deletion verified in full on the pinned base.' \
+  '- Changed docs, policy and contracts match enforcement, with citations to both sides.' \
+  '- Findings, baseline attribution, prior resolutions and verdict eligibility match the pinned policy.' \
+  '- Every other run is explained; retry the same review only after a run ended without a verdict, not after WITHHOLD.' \
+  '- Required CI is green on this exact head; separate publication gates still apply.'
 if [[ $verdict == WITHHOLD ]]; then
   printf '%s\n' 'The review is genuine and blocks publication.'
 fi
