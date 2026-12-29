@@ -1460,6 +1460,38 @@ class LaneThreadTests(unittest.TestCase):
                          {'fleet_report': {'ref': 'TASK-1', 'kind': 'release_ready', 'pr': 42, 'head': full_sha}})
         self.assertEqual(report['thread_id'], self.delivered[0]['--thread-id'])
 
+    def test_typed_report_refuses_tracked_changes_except_ci_failed(self):
+        self.thread('open')
+        full_sha = 'd' * 40
+        self.branch.return_value = full_sha + '\n'
+        receipt_path = next(Path(self.c['_state']).glob('slot-*-thread-*.json'))
+        before = receipt_path.read_text()
+        for kind in ('release_ready', 'review_request', 'result'):
+            with self.subTest(kind=kind), patch.object(
+                    lane_threads, '_inspect_git', return_value=' M tracked.txt\n'):
+                with self.assertRaisesRegex(ValueError, r'tracked\.txt.*commit and push.*restore them'):
+                    self.thread('report', kind=kind, pr=42, head=full_sha, text='Gate evidence')
+            self.assertEqual(receipt_path.read_text(), before)
+        with patch.object(lane_threads, '_inspect_git', return_value='M  staged.txt\n'):
+            self.thread('report', kind='ci_failed', pr=42, head=full_sha, text='CI failed during fix')
+        self.assertEqual(len(self.delivered), 1)
+
+    def test_typed_report_notes_untracked_and_shortens_file_lists(self):
+        self.thread('open')
+        full_sha = 'd' * 40
+        self.branch.return_value = full_sha + '\n'
+        stderr = StringIO()
+        with redirect_stderr(stderr), patch.object(
+                lane_threads, '_inspect_git', side_effect=['', '?? new.txt\n']):
+            self.thread('report', kind='release_ready', pr=42, head=full_sha, text='Gate evidence')
+        self.assertIn('untracked files: new.txt', stderr.getvalue())
+        self.assertEqual(len(self.delivered), 1)
+
+        names = [f' M file-{index}.txt' for index in range(12)]
+        with patch.object(lane_threads, '_inspect_git', return_value='\n'.join(names) + '\n'):
+            with self.assertRaisesRegex(ValueError, r'file-0\.txt.*file-9\.txt.*and 2 more'):
+                self.thread('report', kind='review_request', pr=42, head=full_sha, text='Review')
+
     def test_external_typed_report_verifies_live_pr_before_recording_one_question(self):
         self.thread('open')
         self.branch.side_effect = AssertionError('external report must not read slot HEAD')

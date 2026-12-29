@@ -180,9 +180,31 @@ def _verify_external_report(c, lane, repo, pr, head):
         raise ValueError(f'external report source branch must start with {prefix}')
 
 
+def _report_checkout_state(slot, *, refuse_dirty):
+    tracked = [line for line in _inspect_git(
+        slot, ('status', '--porcelain', '--untracked-files=no')).splitlines()
+               if len(line) >= 3 and line[2] == ' ']
+    untracked = [line[3:] for line in _inspect_git(slot, ('status', '--porcelain')).splitlines()
+                 if line.startswith('?? ')]
+    if refuse_dirty and tracked:
+        names = [line[3:] for line in tracked]
+        shown = names[:10]
+        suffix = f'; and {len(names) - len(shown)} more' if len(names) > len(shown) else ''
+        raise ValueError(
+            'thread report refuses uncommitted tracked files: ' + ', '.join(shown) + suffix +
+            '; commit and push them, or restore them, then report again')
+    if untracked:
+        shown = untracked[:10]
+        suffix = f'; and {len(untracked) - len(shown)} more' if len(untracked) > len(shown) else ''
+        print('thread report note: untracked files: ' + ', '.join(shown) + suffix,
+              file=sys.stderr)
+
+
 def _question(c, lane, slot, attempt, save, args):
     if 'result' in attempt:
         raise ValueError('this attempt is completing or settled')
+    if args.thread_command == 'report' and getattr(args, 'repo', None) is None:
+        _report_checkout_state(slot, refuse_dirty=args.kind != 'ci_failed')
     previous_answer = None
     if question := _pending_decision(attempt):
         if question['status'] == 'sending':
