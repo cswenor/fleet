@@ -141,6 +141,12 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-708:** The [pinned review recipe](../.omp/skills/fleet/references/review-and-publication.md#run-and-check-independent-review)
+includes the target policy in the reviewer prompt, verifies every line of the
+patch and listed SKILL.md files, and treats skill references as reading for
+the selected dimensions. Main supplies the PR, repository and target branch
+when checking a packet. Publication gates and consumer rollout are unchanged.
+
 **TASK-703:** The [pinned review recipe](../.omp/skills/fleet/references/review-and-publication.md#run-and-check-independent-review)
 uses fixed Git diff settings, requires both listed skills for every review and
 reports opened files separately from grep-only matches. Sibling runs match

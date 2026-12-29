@@ -274,17 +274,20 @@ printf '%s\n' "$LIVE_PR"
         # Fixtures exercise the stock JSONL fields the gate uses, not reviewer prose.
         self.executable('omp', r'''
 test "$*" != '' && test -f review.yml && test -f review-input.json || exit 99
-for prompt do :; done
-prompt_file=
-case $prompt in
-  @*) prompt_file=${prompt#@}; prompt=$(cat "$prompt_file") ;;
-  *) prompt_file=$(mktemp); printf '%s' "$prompt" > "$prompt_file" ;;
+for arg do :; done
+file=
+case $arg in
+  --print) prompt=/dev/stdin ;;
+  @*) file=${arg#@}; prompt=$file ;;
+  *) exit 99 ;;
 esac
 {
   echo '{"type":"session","id":"accepted-review"}'
   echo '{"type":"model_change","model":"openai-codex/gpt-6.2-sol","resolvedModelIsFallback":false}'
   echo '{"type":"thinking_level_change","thinkingLevel":"medium"}'
-  jq -nc --rawfile prompt "$prompt_file" '{type:"message",message:{role:"user",content:[{type:"text",text:$prompt}]}}'
+  jq -nc --arg file "$file" --rawfile prompt "$prompt" '
+    (if $file == "" then $prompt else "<file name=\"\($file)\">\n\($prompt)\n</file>\n" end)
+    | {type:"message",message:{role:"user",content:[{type:"text",text:.}]}}'
   for file in diff.patch "${FAKE_HEAD_FILE:-tree/change.txt}"; do
     test "$file" != diff.patch || test "${OMIT_PATCH_READ:-}" != yes || continue
     test "$file" != "${FAKE_HEAD_FILE:-tree/change.txt}" || test "${OMIT_HEAD_READ:-}" != yes || continue
@@ -399,6 +402,14 @@ exit "${FAKE_REVIEW_EXIT:-0}"
         ranges = self.read_ranges(('a' * 39990 + '\n' + 'b' * 20 + '\n').encode())
         self.assertEqual(ranges, ['1-1:raw', '2-2:raw'])
         self.assertEqual(self.read_ranges(('z' * 40001 + '\nq\n').encode()), ['1-1:raw', '2-2:raw'])
+
+    def test_review_scripts_avoid_bash4_only_syntax(self):
+        for script in (RUN_REVIEW, CHECK_REVIEW):
+            with self.subTest(script=script):
+                self.assertNotRegex(
+                    (FLEET_ROOT / script).read_text(),
+                    r'\$\{[^}\n]*(?:,,|\^\^)|\b(?:mapfile|readarray)\b|\bdeclare[ \t]+-A\b',
+                )
 
     def test_prompt_embeds_policy_and_lists_exact_patch_and_skill_reads(self):
         self.prepare(head_changes={'change.txt': '\n'.join(f'candidate {i}' for i in range(301)) + '\n'})
@@ -857,6 +868,8 @@ exit "${FAKE_REVIEW_EXIT:-0}"
         directory = self.packet()
         log = directory / 'session/reviewer.jsonl'
         original = log.read_text().splitlines()
+        self.assertIn(f'code-review reference: {code.parent}/references/extra.md\n',
+                      (directory / 'prompt.txt').read_text())
         for case, calls in (
             ('missing', ()),
             ('partial', (self.file_read(code, [1]),)),

@@ -222,9 +222,6 @@ ck_git check-ref-format "refs/heads/$arg_branch" || refuse 'invalid target branc
 [[ $branch == "$arg_branch" ]] || refuse 'review packet target branch differs from the arguments.'
 repo=$arg_repo number=$arg_number branch=$arg_branch
 
-# Bootstrap trust without sourcing a script selected by the arguments. Only use
-# the target commit selected by the Main-supplied repository and branch after
-# independently matching it to the live target.
 packet_origin=$(cat "$dir/origin-url") || refuse 'verified origin URL is missing.'
 slug=${packet_origin%.git}
 [[ $slug =~ ^(https://github\.com/|git@github\.com:|ssh://git@(github\.com|ssh\.github\.com:443)/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$ ]] &&
@@ -233,6 +230,8 @@ slug=${packet_origin%.git}
   refuse 'saved origin URL does not match the Main-supplied repository.'
 origin=$packet_origin
 
+# Never run code selected by the packet. Use only the live target commit of
+# the repository and branch named by Main, after matching the packet to it.
 check_target() {
   local resolved live
   resolved=$(ck_git ls-remote --get-url "$origin") && [[ $resolved == "$origin" ]] ||
@@ -253,7 +252,8 @@ live_head=$(review_pr)
 [[ $live_head == "$head" ]] || refuse 'live PR head changed.'
 packet_prefix="fleet-review-${repo//\//+}-pr$number-$head."
 packet_name=${dir##*/}
-[[ ${packet_name,,} == "${packet_prefix,,}"* ]] ||
+jq -en --arg name "$packet_name" --arg prefix "$packet_prefix" \
+  '($name | ascii_downcase) | startswith($prefix | ascii_downcase)' >/dev/null ||
   refuse 'review directory does not match the recorded repository, PR and head.'
 
 for file in run-review.sh prompt.txt context.txt diff.patch target-policy.md review.yml; do
