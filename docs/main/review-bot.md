@@ -169,23 +169,20 @@ No deployment, calibration approval or project adoption is authorized by init.
 
 ### Review Bot deployment and observed status
 
-`review-bot deploy` defaults to a read-only Compose plan. Missing pins, App
-receipts or host inputs remain explicit blockers; a plan never claims a running
-service. Configure the commented `review_bot.deployment` example with an existing
-local/SSH Docker context and owner-approved host/HTTPS ingress. Only control
-joins the existing external bridge network; the proxy routes the configured
-origin to control port 8080. No service publishes raw ports or mounts a Docker
-socket. Runner has only the internal review network; broker/provider egress goes
-through the separate gateway/broker boundary. All four services use the same
-immutable source-bound image, UID/GID 10010, read-only root filesystems, dropped
-capabilities and no-new-privileges. `review_bot.deployment.mode` accepts `advisory`
-(default) or `approve`. Native merge is mandatory: both merge lane and merge batch
-remain forced off. Approve plans report live-protection blockers; approve apply
-rechecks the same operator-visible protection as `review-bot arm` immediately
-before Compose mutation: repository-owned active literal-main ruleset, visibly
-empty bypass actors, mode-appropriate Review App-bound checks (see Native merge queue),
-producer-bound project CI and an explicit nonnegative human approval count.
-Missing or unknown protection refuses deployment; pin and App verification remain required.
+`review-bot deploy` defaults to a read-only Compose plan, not proof of service.
+Missing pins, App receipts or host inputs block apply. Configure the
+`review_bot.deployment` example with an existing local/SSH Docker context and
+owner-approved host/HTTPS ingress. Only control joins the external bridge;
+the proxy routes to port 8080. No raw ports or Docker socket. Runner stays on
+the internal network; provider egress uses the gateway/broker. All four services
+share the immutable source-bound image, UID/GID 10010, read-only root filesystems,
+dropped capabilities and no-new-privileges. Mode is `advisory` (default) or
+`approve`. Native merge is mandatory; merge lane and batch are off. Approve plans
+report protection blockers; apply rechecks `review-bot arm` protection before
+Compose mutation: repository-owned active literal-main ruleset, visibly empty
+bypass actors, mode-appropriate Review App-bound checks (see Native merge queue),
+producer-bound CI and explicit nonnegative human approval count. Missing or
+unknown protection blocks apply; pin and App verification still apply.
 
 Target-host paths are not resolved against the client filesystem:
 
@@ -193,12 +190,10 @@ Target-host paths are not resolved against the client filesystem:
 - `broker_auth_dir`: separate private provider vault, never under runtime/work.
 - `runner_config_dir`: separate operator-owned model policy, mounted read-only.
 
-These roots must not overlap. Client-local App/runtime env files must remain
-outside Git, outside target mount roots, in owned 0700 parents with files 0600.
-They are not bind-mounted. Compose receives values over stdin and the explicitly
-selected authenticated Docker context; no persistent generated config, secret
-argv or daemon output is emitted. Never share a provider vault or runtime root
-between projects.
+Keep roots separate and project-specific. Keep client-local App/runtime env
+files outside Git and target mounts (0600 files, owned 0700 parents). Compose
+gets values over stdin using the selected authenticated Docker context: no
+env-file mounts, persisted generated config, secret argv or daemon output.
 
 **Owner action on the intended Docker host, only after rollout authorization:**
 set `RUNTIME_ROOT`, `BROKER_AUTH_DIR`, `RUNNER_CONFIG_DIR` to the configured
@@ -216,23 +211,17 @@ sudo install -o root -g root -m 0444 \
   "$PINNED_SOURCE/bot/config/reviewer-overlay.yml" "$RUNNER_CONFIG_DIR/reviewer-overlay.yml"
 ```
 
-Owner provisions broker logins privately for UID 10010 with HOME equal to
-`broker_auth_dir`; never copy another project's vault, print stored credentials
-or spend saved resets. Runner policy must preserve no fallback/advisors/reset
-spending. The CLI does not SSH, create target directories or run a privileged
-initialization container. Apply first pulls the public pinned image anonymously,
-using a temporary credential-free Docker configuration and the selected context's local/SSH
-endpoint; stored registry logins/helpers never affect the pull. An anonymous
-failure blocks deployment. Compose reuses that pulled pin without repulling.
-An explicit empty ghcr.io auth entry suppresses Docker's native helper autodiscovery.
-Apply then probes only directory/file metadata and read access through recursively
-read-only mounts as
-UID 10010, with no network/capabilities and no-new-privileges. Kernel bind-root
-identities (including nested mounts) must prove that runtime, provider vault and
-policy are isolated even after host symlink resolution; unknown identity fails
-closed. This requires Docker/kernel recursive-read-only bind support. No broader
-host filesystem is mounted, and only aggregate validity is reported; dry-run
-explicitly leaves target paths unverified.
+Owner provisions broker logins privately for UID 10010 with `broker_auth_dir` as
+HOME. Never copy another vault, print credentials or spend saved resets. Runner
+policy disallows fallback, advisors and reset spending. The CLI does not SSH,
+create host directories or run privileged initialization. Apply requires an
+anonymous pull through the selected Docker context, with temporary credential-free
+config and empty ghcr.io auth to suppress helpers. Compose reuses that pin.
+Apply probes only metadata and read access as UID 10010 through recursively
+read-only mounts, without network, capabilities or new privileges. Docker/kernel
+support is required. Kernel bind-root identities must prove separation of
+runtime, vault and policy through symlinks and nested mounts; unknown fails closed.
+No broader mounts; only aggregate validity is reported. Dry-run leaves paths unverified.
 
 | Client-local env file | Allowed authority |
 |---|---|
@@ -260,32 +249,31 @@ fleet --config /absolute/private/project.yml review-bot status
 [Image cleanup](review-bot-images.md) previews candidates and prunes only after
 healthy apply, preserving rollback images.
 
-Rollout order, with separate owner/Main authorization:
-1. Deploy `mode: advisory` and verify status.
-2. Prove a real scratch PR receives the expected App review/checks.
-3. Review `review-bot ruleset --dry-run`, then apply with
-   `review-bot ruleset --apply --plan RULESET_PLAN_ID`.
-4. Set `mode: approve`, deploy again and verify effective approve health.
-5. Prove a PR merges through guarded native auto-merge; arming is not merge proof.
+With separate owner/Main authorization: deploy advisory, verify status and
+prove App review/checks on a real scratch PR. Review the ruleset dry-run and
+apply its exact plan. Redeploy approve, verify effective approve health and
+prove guarded native auto-merge; arming is not merge proof.
 
-Rollback approval authority by redeploying `mode: advisory`, or pause publication
-with the hold label. If already armed/queued, disable auto-merge/dequeue and verify
-removal as well; asynchronous hold checks cannot undo an already completed merge.
+Rollback approval authority by deploying `mode: advisory`, or pause publication
+with `hold`. Verify disarm/dequeue where applicable; hold cannot undo a merge.
 
+Status checks actual image IDs, digests, OCI revisions and Docker health of all
+four containers, bounded HTTPS `/health`, repository-only installations and
+webhook metadata. It never fetches environments, payloads, accounts or credentials.
+A pin is not deployment proof. `health.mode` is effective, not requested; failed
+gateway/provider admission degrades approve to advisory. Status reports
+`requested_mode`, `mode_mismatch` and `mode_degraded`. Missing, unknown, degraded
+or drifting evidence is unhealthy. Require 2xx on the latest timestamped delivery
+for the verified repository ID and Review installation; successful redelivery can
+recover a failure. Apply success proves neither readiness nor scratch-PR/calibration
+acceptance. Rollback needs separate approval, a verified compatible immutable pin
+and owner-approved state handling. Never assume database downgrade safety or
+automatically retry partial deploys.
 
-Status observes all four singleton containers' actual image IDs, repository
-digests, OCI source revisions and Docker health, plus bounded HTTPS `/health`,
-verified selected-only-this-repository installations and recent webhook delivery
-metadata. It never retrieves container environments, delivery payloads, broker
-accounts or provider credentials. A configured pin is not deployed-version proof.
-`health.mode` is the effective mode observed from `/health`, not the requested
-configuration. Status includes `requested_mode`, `mode_mismatch` and the bounded
-`mode_degraded` diagnostic (`approve→advisory` on failed gateway/provider admission);
-unknown/degraded or requested/effective mismatch makes status unhealthy.
-Missing/unknown/drifting evidence makes status unhealthy. The latest timestamped
-delivery for the verified repository ID and Review installation must have a 2xx
-response; empty/failed/unknown delivery evidence is unhealthy. A later successful
-redelivery can recover an older failure. Deployment request success is not
-readiness or scratch-PR/calibration acceptance. Rollback requires a separately approved,
-verified compatible immutable pin and owner-approved state handling; never infer
-database downgrade safety or automatically retry a partial deployment.
+#### Update a running bot
+
+1. After rollout approval, pull the pinned image, verify its OCI revision and run `review-bot deploy --dry-run` to catch blockers before downtime.
+2. Before stopping, require `/health` counts `queued`, `running` and `publishing` all zero and 120 seconds since the last review finished. Those counts miss approvals: SQLite `approvals` must have no rows with empty `github_review_id` and an `outcome` other than `approved`, `merged_direct` or `failed:*`. Abort on any check error.
+3. Stop the containers for a consistent copy of `bot.sqlite*` to a private backup folder on the host. If copying fails, restart the old containers instead.
+4. Deploy; verify `/health` is `ok` with the expected revision and effective mode. For `failed:approval_interrupted` rows, ask the project to post `/rereview` on those PRs; the bot won't repeat a begun approval.
+5. Verify each project before moving on. After reboot, `unless-stopped` containers return only if not manually stopped. A review that lost its runner twice needs `/rereview`.
