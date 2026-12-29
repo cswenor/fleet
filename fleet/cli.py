@@ -145,7 +145,11 @@ def main():
     t.add_argument('ref')
     t.add_argument('--body', required=True)
     t.add_argument('--subject')
-    t = commands.add_parser('report', help='send a typed action request; await Main via thread wait')
+    t = commands.add_parser(
+        'report',
+        help='send a typed action request; await Main via thread wait',
+        description='Report text: one line per acceptance point—number or name, done with proof, or not done with reason, command tried and error; add one line for anything replaced, removed or repeated (tests/review runs).',
+    )
     t.add_argument('ref')
     t.add_argument('--kind', required=True,
                    choices=('release_ready', 'review_request', 'ci_failed', 'result'))
@@ -156,7 +160,10 @@ def main():
     t = commands.add_parser('wait')
     t.add_argument('ref')
     t.add_argument('--timeout', type=int, default=900)
-    t = commands.add_parser('result')
+    t = commands.add_parser(
+        'result',
+        description='Result body: one line per acceptance point—number or name, done with proof, or not done with reason, command tried and error; add one line for anything replaced, removed or repeated (tests/review runs).',
+    )
     t.add_argument('ref')
     t.add_argument('--body', required=True)
     t.add_argument('--repo', metavar='OWNER/REPO', help='attribute a merged external PR to this manual log-mode launch')

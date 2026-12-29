@@ -180,6 +180,15 @@ class RestartTests(unittest.TestCase):
                     text = prompt.read_text()
                     self.assertEqual(text.count(evidence), 1)
                     self.assertLess(text.index(evidence), text.index('Open the durable task thread'))
+                    guidance = (
+                        'Every report/result text must use one line per acceptance point: number or name, done with proof, '
+                        'or not done with reason, command tried and error; add one line for anything replaced, removed or '
+                        'repeated (tests/review runs).'
+                    )
+                    self.assertEqual(text.count(guidance), 2)
+                    self.assertIn('thread report TASK-123 --kind release_ready|review_request|ci_failed|result '
+                                  '--pr N --head FULL_SHA "ONE LINE PER ACCEPTANCE POINT"', text)
+                    self.assertIn('thread result REF --body "ONE LINE PER ACCEPTANCE POINT"', text)
 
     def test_publication_prompt_uses_configured_review_verdicts(self):
         path = Path(self.directory.name) / 'fleet.yml'
@@ -230,7 +239,8 @@ class RestartTests(unittest.TestCase):
                         self.assertIn('post its PASS with the full exact head SHA on the PR.', explicit_pass)
                         self.assertIn('post its accepted verdict with the full exact head SHA on the PR.',
                                       baseline_allowed)
-                        self.assertIn('--kind release_ready --pr N --head FULL_SHA "evidence" to ask Main to arm',
+                        self.assertIn('--kind release_ready --pr N --head FULL_SHA '
+                                      '"ONE LINE PER ACCEPTANCE POINT" to ask Main to arm',
                                       baseline_allowed)
 
     def test_launch_records_distinct_session_uuid_in_exact_pane_argv(self):
@@ -1661,8 +1671,8 @@ class RestartTests(unittest.TestCase):
                     'After required CI is green on the exact head and the configured Review App has approved '
                     'that head, send the typed fleet --config CONFIG thread report TASK-123 '
                     '--kind release_ready --pr N --head FULL_SHA '
-                    '"pinned target policy citation, exact-head CI and source-bound Review App review and '
-                    'approval evidence"', policy)
+                    '"ONE LINE PER ACCEPTANCE POINT; pinned target policy citation, exact-head CI and '
+                    'source-bound Review App review and approval evidence"', policy)
                 self.assertIn("wait for Main's decision in that native thread", policy)
                 self.assertIn("Match the configured Review App's source-bound review evidence to the live "
                               "target tip and applicable policy; withhold RELEASE if the match is missing "
@@ -1719,7 +1729,8 @@ class RestartTests(unittest.TestCase):
                     'When ready to publish, push the current head. After required CI is green on the exact '
                     'head and the configured Review App has approved that head, send fleet --config CONFIG '
                     'thread report TASK-123 --kind release_ready --pr N --head FULL_SHA '
-                    '"pinned target policy citation for App-only review" to ask Main to arm', policy)
+                    '"ONE LINE PER ACCEPTANCE POINT; pinned target policy citation for App-only review" '
+                    'to ask Main to arm', policy)
                 self.assertIn(
                     'If the pinned target review policy explicitly permits earlier arming, send the '
                     'report after pushing without waiting for CI/App completion and cite that permission.', policy)

@@ -1345,6 +1345,10 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False,
             'Log-mode thread reopen is unavailable; consult Main before settling if more decisions are needed.'
             if logged else
             f'If Main authorizes continuing after thread result, run fleet --config CONFIG thread reopen {ref} --authorized-by MSG_ID [--reason TEXT] before any new question, using the same --config as thread open; never fall back to direct Run questions.')
+        report_guidance = (
+            'Every report/result text must use one line per acceptance point: number or name, done with proof, '
+            'or not done with reason, command tried and error; add one line for anything replaced, removed or '
+            'repeated (tests/review runs).')
         stop_instruction = (
             'Emergency STOP and automatic replacement are unavailable in disposable log mode; do not inject terminal input.'
             if logged else
@@ -1380,9 +1384,9 @@ Use the following durable command only for ordinary progress/PARK reports, not d
 {shlex.quote(c['orca'])} orchestration send --to run:{c['coordinator']['run']} --type status --subject "{ref}: report" --body "<evidence and outcome>"
 Decision requests use EXACTLY ONE channel: fleet thread question {ref}, with the same --config as thread open. It sends the native type question to run:{c['coordinator']['run']} itself; NEVER also send a direct orca send/ask/question for the same decision. Follow-ups use reply/status in the same pending native subthread, not a new direct question. Use fleet thread wait {ref} --timeout 600 for replies and fleet thread result {ref} for the final outcome, with the same --config. Ordinary direct reports use --type status only.
 {decision_wait}
-For release-ready, review, CI-failure or result reports that need Main action, use fleet --config CONFIG thread report {ref} --kind release_ready|review_request|ci_failed|result --pr N --head FULL_SHA "text" (choose one kind; same config as thread open). This sends one typed question, not an ordinary status; await its reply with thread wait. Do not also send thread question or a direct question for the same ask. Typed result asks do not settle the task; thread result remains the final settlement.
+For release-ready, review, CI-failure or result reports that need Main action, use fleet --config CONFIG thread report {ref} --kind release_ready|review_request|ci_failed|result --pr N --head FULL_SHA "ONE LINE PER ACCEPTANCE POINT" (choose one kind; same config as thread open). {report_guidance} This sends one typed question, not an ordinary status; await its reply with thread wait. Do not also send thread question or a direct question for the same ask. Typed result asks do not settle the task; thread result remains the final settlement.
 {continuation}
-After merge and a later concrete next-piece handoff, settle the primary thread with thread result. Then make {ready_command}{pr_option} [--body TEXT] your last lane action and stop; replace NEXT with the next ref. This is the only FRESH-READY channel, never raw orca send. It requires work merged after this launch and a concrete handoff after that merge, including for the same ref; inherited boundaries and Pad done alone are insufficient. The idempotent ready receipt records the native message ID and its Pad comment; ambiguous sends forbid duplicates. Ready reports do not schedule launches: Main approves the fresh launch.
+After merge and a later concrete next-piece handoff, settle the primary thread with fleet --config CONFIG thread result REF --body "ONE LINE PER ACCEPTANCE POINT"; {report_guidance} Then make {ready_command}{pr_option} [--body TEXT] your last lane action and stop; replace NEXT with the next ref. This is the only FRESH-READY channel, never raw orca send. It requires work merged after this launch and a concrete handoff after that merge, including for the same ref; inherited boundaries and Pad done alone are insufficient. The idempotent ready receipt records the native message ID and its Pad comment; ambiguous sends forbid duplicates. Ready reports do not schedule launches: Main approves the fresh launch.
 Investigation-only exception: mark the canonical thread result with a standalone `No-PR: reason` line and set the finished Pad task done. A settled exact-launch result after launch then qualifies ready/needs-next without a PR; ready still requires a concrete handoff on NEXT strictly after settlement (including same-ref).{no_pr_retirement} Never claim a PR was published; all publication and idle/session/ownership guards remain.
 FRESH-READY sends a native question requesting Main's launch ruling{' (enqueue only, no automatic wake)' if logged else ' and wakes its decision-filtered wait'}. Main replies in that native thread; stop after sending, without waiting for that reply. Existing sent ready receipts remain valid; never resend on upgrade.
 If the task is complete but no concrete next ref exists, settle with thread result, then use {needs_next_command}{pr_option} as your last lane action and end your turn. It verifies {'an exact new merge or settled investigation' if logged else 'a new merged PR after launch or an explicit pushed-WIP park completion'}, sends one NEEDS-NEXT-REF question to Main, and never schedules a launch. Do not substitute a status report.
@@ -1436,7 +1440,7 @@ Before publishing, requesting RELEASE or arming, require a verdict allowed both 
                     early_arming = ' Do not wait for CI or the configured Review App to finish before sending. Pending CI/App gates are expected when arming.'
                     evidence = 'posted exact-head verdict'
                 receipt = 'PR/head and pinned policy evidence' if app_only else 'PR/head and verdict evidence'
-                report_evidence = 'pinned target policy citation for App-only review' if app_only else 'evidence'
+                report_evidence = 'ONE LINE PER ACCEPTANCE POINT; pinned target policy citation for App-only review' if app_only else 'ONE LINE PER ACCEPTANCE POINT'
                 release_policy = f'''{before_report} {report_when} fleet --config CONFIG thread report {ref} --kind release_ready --pr N --head FULL_SHA "{report_evidence}" to ask Main to arm; await its reply in that thread.{early_arming} This requests arming, not RELEASE.
 Main verifies the {evidence} and no hold or veto, then runs {arm_command} with operator protection-read access. Builders do not arm or obtain operator credentials. Main replies with the observed native state and arming actor; record them on Pad with {receipt}.
 GitHub still requires the configured Review App's exact-head APPROVE, App-bound app-approval (plus codex-review outside native queue mode), and producer-bound required CI before actual merge. Arming is not approval. Never alter the hold label or bypass required rules.'''
@@ -1444,13 +1448,13 @@ GitHub still requires the configured Review App's exact-head APPROVE, App-bound 
                 if app_only:
                     before_report = f'''{app_binding} Do not include a local reviewer session ID in the PR body, even if the footer asks for one. If the binding is missing or unclear, do not request RELEASE; ask Main to reconcile the policy and configuration. When ready to publish, push the current head.
 After required CI is green on the exact head and the configured Review App has approved that head,'''
-                    report_evidence = 'pinned target policy citation, exact-head CI and source-bound Review App review and approval evidence'
+                    report_evidence = 'ONE LINE PER ACCEPTANCE POINT; pinned target policy citation, exact-head CI and source-bound Review App review and approval evidence'
                     main_review_check = ("Main must verify the App-only binding. Match the configured Review App's source-bound review evidence "
                                          "to the live target tip and applicable policy; withhold RELEASE if the match is missing or stale. ")
                     renewed_gates = 'obtain fresh exact-head Review App approval, green required CI and Main RELEASE'
                 else:
                     before_report = f'After independent review{accepted} and green CI,'
-                    report_evidence = 'evidence'
+                    report_evidence = 'ONE LINE PER ACCEPTANCE POINT'
                     main_review_check = ''
                     renewed_gates = f'obtain fresh independent review{accepted}, green CI and Main RELEASE'
                 release_policy = f'''{before_report} send the typed fleet --config CONFIG thread report {ref} --kind release_ready --pr N --head FULL_SHA "{report_evidence}" for the exact PR and full current head SHA; wait for Main's decision in that native thread. Generic checks_conclusion is never proof of eligibility.

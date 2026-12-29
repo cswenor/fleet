@@ -369,6 +369,18 @@ class ThreadTests(unittest.TestCase):
         self.assertEqual(threads.wait(self.c, 'TASK-1', 1)['reply']['body'], 'approved')
         self.assertEqual(len(self.sent), 1)
 
+    def test_report_and_result_help_require_acceptance_lines(self):
+        phrase = (
+            'one line per acceptance point—number or name, done with proof, or not done with reason, '
+            'command tried and error; add one line for anything replaced, removed or repeated (tests/review runs).'
+        )
+        for command in ('report', 'result'):
+            with self.subTest(command=command), patch('sys.argv', ['fleet', 'thread', command, '--help']):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output), self.assertRaises(SystemExit):
+                    cli.main()
+                self.assertIn(phrase, ' '.join(output.getvalue().split()))
+
     def test_report_rejects_wrong_head_before_sending_or_recording(self):
         self.open()
         before = state.read(self.c, 'threads-TASK-1')
