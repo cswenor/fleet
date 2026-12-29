@@ -11,6 +11,8 @@ import sys
 import time
 from unittest.mock import patch
 
+from test_support import requires_clock_boottime
+
 from fleet import cli, commands, lane_completion, lane_reconcile, lane_retirement, lane_threads, lanelog, launcher
 from fleet import restart, state
 from fleet.commands import CommandError, run
@@ -867,6 +869,7 @@ class LaneRetirementTests(unittest.TestCase):
             case _:
                 return self.native(c, *args)
 
+    @requires_clock_boottime
     def test_lease_cutoff_closes_finished_merge(self):
         self.cutoff_fixture()
         lane = self.fold()
@@ -883,6 +886,7 @@ class LaneRetirementTests(unittest.TestCase):
             lane.launch_id, lane.seq, lane.session_id, lane.terminal, lane.incarnation,
         ))
 
+    @requires_clock_boottime
     def test_lease_cutoff_closes_recorded_investigation(self):
         self.cutoff_fixture()
         self.record_investigation('No-PR: no defect found')
@@ -895,6 +899,7 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.fold().released_completion['kind'], 'investigation')
         self.assertIsNone(self.fold().released_merge_attempt)
 
+    @requires_clock_boottime
     def test_lease_cutoff_closes_recorded_park(self):
         self.cutoff_fixture()
         with patch.object(lanelog, 'datetime', wraps=datetime) as journal_clock:
@@ -905,6 +910,7 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.actions, [('close',)])
         self.assertEqual(self.fold().released_completion['kind'], 'park')
 
+    @requires_clock_boottime
     def test_lease_cutoff_refuses_unproven_error_chronology(self):
         self.cutoff_fixture(write_error=False)
         with patch.object(restart.health, 'omp_ui', return_value='idle'):
@@ -927,6 +933,7 @@ class LaneRetirementTests(unittest.TestCase):
                 self.retire()
         self.assertEqual((self.fold().phase, self.actions), ('STARTED', []))
 
+    @requires_clock_boottime
     def test_resumed_log_with_final_stop_uses_normal_exit(self):
         self.cutoff_fixture()
         self.write_session(self.now - 15, reason='stop')
@@ -934,6 +941,7 @@ class LaneRetirementTests(unittest.TestCase):
             self.assertEqual(self.retire()['phase'], 'FREE')
         self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
 
+    @requires_clock_boottime
     def test_changed_frozen_session_or_pane_refuses_before_close(self):
         self.cutoff_fixture()
 
@@ -961,6 +969,7 @@ class LaneRetirementTests(unittest.TestCase):
                 self.retire()
         self.assertEqual((self.fold().phase, self.actions), ('STARTED', []))
 
+    @requires_clock_boottime
     def test_unknown_close_reconciles_only_after_complete_roster_and_process_exit(self):
         self.cutoff_fixture()
         lane = self.fold()
@@ -994,6 +1003,7 @@ class LaneRetirementTests(unittest.TestCase):
             lane.launch_id, lane.seq, lane.session_id, lane.terminal, lane.incarnation,
         ))
 
+    @requires_clock_boottime
     def test_accepted_close_does_not_settle_while_process_lives(self):
         self.cutoff_fixture()
         self.pty_exited = False

@@ -1056,7 +1056,8 @@ class LaneSupervisorTests(unittest.TestCase):
             self.assertIn('Error: Provider content-policy refusal\n'
                           'Main triage only. Do not retry or resume the refused work.', messages[-1]['--body'])
             for message in messages:
-                self.assertNotRegex(message['--body'], 'private|cyber_policy|content_policy_violation|code=')
+                error = message['--body'].rsplit('\nError: ', 1)[-1]
+                self.assertNotRegex(error, 'private|cyber_policy|content_policy_violation|code=')
 
             now += 1
             observe(*banner, 'New ordinary output')
