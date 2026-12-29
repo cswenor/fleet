@@ -141,6 +141,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-694:** The [common builder prompt](../README.md#main-confirmed-ready-queue)
+requires honest, build-specific evidence for each acceptance point, including
+an explicit reason for any gap. Publication gates are unchanged; rollout is Main-owned.
+
 **TASK-690:** Automatic PARK resume after lane reuse was tried and rejected on 2026-12-26 because lanes have no common order of events; follow the [documented manual procedure](../.omp/skills/fleet/references/quota-and-park.md#after-the-lane-was-reused).
 
 **TASK-689:** An [unchanged candidate resumed from PARK](../.omp/skills/fleet/references/quota-and-park.md#disposable-log-mode-park)

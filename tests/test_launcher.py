@@ -149,6 +149,38 @@ class RestartTests(unittest.TestCase):
               patch.object(dispatcher, 'run', return_value=current_branch)):
             return launcher.launch(self.c, 'TASK-123', None if automatic else self.slot, **selection)
 
+    def test_prompt_requires_honest_build_specific_evidence_before_thread_rules(self):
+        evidence = (
+            'Evidence: report only what you ran and saw in this session. '
+            "Go through every acceptance point of the brief by name: done, with its proof, or 'not done' "
+            'with the reason; if something was not possible, give the command you tried and its error. '
+            "Saying 'not done' is always fine; filling the gap is not. "
+            'A proof the brief asks for and that is missing means not ready, not ready with a caveat; '
+            'passing CI or review does not replace it. '
+            "'Fixed' needs the changed lines or a test that failed before the change and passes now. "
+            'Never present copied, renamed or older files, pictures or results as new evidence. '
+            'For each proof name the exact commit or build it was made with, and check that it is the one under test.'
+        )
+        base = self.c
+        for lane in ('legacy', 'log'):
+            for mode, release in (('manual', 'main'), ('auto_merge', 'main'), ('auto_merge', 'none')):
+                with self.subTest(lane=lane, mode=mode, release=release):
+                    self.c = dict(base, _state=f"{base['_state']}-{lane}-{mode}-{release}",
+                                  publication={'mode': mode, 'release': release, 'review_app': 'example-review'})
+                    self.s['publication'] = {'verified': True}
+                    self.prompt = 'user@host:~/slot$ '
+                    native = self.orca
+                    if lane == 'log':
+                        self._log_mode()
+                        native = self._native_logged_start
+                    with (patch.object(launcher.publication_guard, 'guard', return_value=self.s['publication']),
+                          patch.object(self, 'orca', side_effect=native)):
+                        self.launch()
+                    prompt, = Path(self.c['_state']).glob('prompt-*.txt')
+                    text = prompt.read_text()
+                    self.assertEqual(text.count(evidence), 1)
+                    self.assertLess(text.index(evidence), text.index('Open the durable task thread'))
+
     def test_publication_prompt_uses_configured_review_verdicts(self):
         path = Path(self.directory.name) / 'fleet.yml'
         self.s['publication'] = {'verified': True}
