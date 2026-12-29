@@ -34,7 +34,8 @@ instruction to overwrite an existing one.
 
 Install/update by copy, not a plugin or registry. Registry publication awaits
 owner access; metadata proves neither publication nor a registry scope or
-install spec. Commit the entire skill (including `references/`), unchanged
+install spec. Commit the entire skill (including `references/run-review.sh`,
+`references/check-review.sh` and `references/review-attr-source.sh`), unchanged
 overlay and project policy. Pin the copy until explicitly updated; no symlinks
 to a moving shared checkout.
 Stock omp loads `<repo>/.omp/skills/<name>/SKILL.md`. Prove discovery in a fresh
