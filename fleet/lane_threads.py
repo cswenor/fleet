@@ -180,11 +180,12 @@ def _verify_external_report(c, lane, repo, pr, head):
         raise ValueError(f'external report source branch must start with {prefix}')
 
 
-def _report_checkout_state(slot, *, refuse_dirty):
+def _report_checkout_state(slot, *, refuse_dirty, note_untracked=True):
     tracked = [line for line in _inspect_git(
-        slot, ('status', '--porcelain', '--untracked-files=no')).splitlines()
+        slot, ('status', '--porcelain', '--untracked-files=no', '--ignore-submodules=none')).splitlines()
                if len(line) >= 3 and line[2] == ' ']
-    untracked = [line[3:] for line in _inspect_git(slot, ('status', '--porcelain')).splitlines()
+    untracked = [line[3:] for line in _inspect_git(
+        slot, ('status', '--porcelain', '--untracked-files=all')).splitlines()
                  if line.startswith('?? ')]
     if refuse_dirty and tracked:
         names = [line[3:] for line in tracked]
@@ -193,7 +194,7 @@ def _report_checkout_state(slot, *, refuse_dirty):
         raise ValueError(
             'thread report refuses uncommitted tracked files: ' + ', '.join(shown) + suffix +
             '; commit and push them, or restore them, then report again')
-    if untracked:
+    if note_untracked and untracked:
         shown = untracked[:10]
         suffix = f'; and {len(untracked) - len(shown)} more' if len(untracked) > len(shown) else ''
         print('thread report note: untracked files: ' + ', '.join(shown) + suffix,
@@ -240,7 +241,12 @@ def _question(c, lane, slot, attempt, save, args):
     _submit(c, attempt, save, 'question', question, '--from', lane.terminal,
             '--to', 'run:' + lane.request['run'], '--type', 'question',
             '--thread-id', thread_id, '--subject', subject,
-            *(['--payload', json.dumps(payload)] if payload is not None else ()), recover=True)
+            *(['--payload', json.dumps(payload)] if payload is not None else ()),
+            before_intent=(
+                (lambda: _report_checkout_state(
+                    slot, refuse_dirty=args.kind != 'ci_failed', note_untracked=False))
+                if args.thread_command == 'report' and getattr(args, 'repo', None) is None else None),
+            recover=True)
     _record_question(c, lane, attempt, save, question)
     result = {**question, 'sent': True, 'notice': 'Use thread wait; do not send a separate question.'}
     if previous_answer is not None:

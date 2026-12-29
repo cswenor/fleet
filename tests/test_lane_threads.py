@@ -1482,7 +1482,8 @@ class LaneThreadTests(unittest.TestCase):
         self.branch.return_value = full_sha + '\n'
         stderr = StringIO()
         with redirect_stderr(stderr), patch.object(
-                lane_threads, '_inspect_git', side_effect=['', '?? new.txt\n']):
+                lane_threads, '_inspect_git',
+                side_effect=['', '?? new.txt\n', '', '?? new.txt\n']):
             self.thread('report', kind='release_ready', pr=42, head=full_sha, text='Gate evidence')
         self.assertIn('untracked files: new.txt', stderr.getvalue())
         self.assertEqual(len(self.delivered), 1)
