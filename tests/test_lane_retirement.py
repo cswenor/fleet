@@ -933,7 +933,6 @@ class LaneRetirementTests(unittest.TestCase):
                 self.retire()
         self.assertEqual((self.fold().phase, self.actions), ('STARTED', []))
 
-    @requires_clock_boottime
     def test_resumed_log_with_final_stop_uses_normal_exit(self):
         self.cutoff_fixture()
         self.write_session(self.now - 15, reason='stop')
