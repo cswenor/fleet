@@ -12,7 +12,7 @@ import time
 from uuid import uuid4
 import yaml
 from . import dispatcher, health, lanelog, legacy_pad, publication as publication_guard, snapshot, state
-from .commands import CommandError, gh, git_has_promisor_remote, git_is_ancestor, orca, run
+from .commands import CommandError, gh, git_has_promisor_remote, git_is_ancestor, orca, ordinary_git_env, run
 from .config import model_allowed
 from .mailbox import terminal_send_with_receipt
 from .service_env import (LOADER_ENV_KEYS, builder_environment, check_saved_resets, pin_executable,
@@ -502,11 +502,6 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
     return destination
 
 
-def _ordinary_git_env():
-    return {key: value for key, value in os.environ.items()
-            if not key.startswith('GIT_') and key != 'SSH_ASKPASS'}
-
-
 def _require_clean_tracked(slot, env, *status_args):
     if run(['git', 'status', '--porcelain', '--untracked-files=no', *status_args], slot, env=env).strip():
         raise ValueError('launch withheld: slot has uncommitted tracked work')
@@ -566,7 +561,7 @@ def _check_lane_git_paths(slot, env):
 
 
 def _check_prepared_ordinary_checkout(slot, branch, *, keep_uncommitted):
-    env = _ordinary_git_env()
+    env = ordinary_git_env()
     _check_lane_git_paths(slot, env)
     if run(['git', 'branch', '--show-current'], slot, env=env).removesuffix('\n') != branch:
         raise ValueError(f'launch withheld: prepared checkout no longer has expected branch {branch}')
@@ -577,7 +572,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
                     next_piece_branch=None, next_piece_candidates=(), resume_branch=None,
                     merged_piece=None, abandoned=None):
     """Return branch, inventory (selected proof on dry run), next-piece repo ID, and verified base."""
-    env = _ordinary_git_env()
+    env = ordinary_git_env()
 
     def git(*args, **kwargs):
         return run(['git', *args], slot, env=env, **kwargs)
@@ -1533,7 +1528,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             native = health.collect(c)
             if _exact_tree(native, chosen)['id'] != w['id']:
                 raise ValueError('slot worktree identity changed during preparation; launch withheld')
-            prepared_head = (run(['git', 'rev-parse', 'HEAD'], chosen, env=_ordinary_git_env()).strip()
+            prepared_head = (run(['git', 'rev-parse', 'HEAD'], chosen, env=ordinary_git_env()).strip()
                              if park is not None and park.get('parked_head') else None)
             outcome = _dispatch_logged(c, log, w, native, ref, nonce, session_id, argv,
                                        session_dir, executable_id, command, item, repo_id,

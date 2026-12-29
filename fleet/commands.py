@@ -136,6 +136,11 @@ def run(argv, cwd=None, timeout=60, *, text=True, require_silent_stderr=False, e
     return p.stdout
 
 
+def ordinary_git_env():
+    return {key: value for key, value in os.environ.items()
+            if not key.startswith('GIT_') and key != 'SSH_ASKPASS'}
+
+
 def git_has_promisor_remote(cwd):
     legacy = _execute(['git', 'config', '--get', 'extensions.partialClone'], cwd)
     if legacy.returncode not in (0, 1) or legacy.stderr:

@@ -9,7 +9,7 @@ import sys
 import time
 import uuid
 from . import legacy_pad, snapshot, state
-from .commands import json_run, run, orca
+from .commands import json_run, run, orca, ordinary_git_env
 from .mailbox import request, MailboxError, send_with_receipt
 
 
@@ -22,7 +22,8 @@ def _object_note(slot, body):
     if not ids:
         return ''
     # A missing object in a partial clone must not trigger a network lookup.
-    env = {**os.environ, 'GIT_NO_LAZY_FETCH': '1', 'GIT_ALLOW_PROTOCOL': ''}
+    env = ordinary_git_env()
+    env.update(GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='')
     try:
         batch = subprocess.run(
             ['git', '--no-replace-objects', 'cat-file', '--batch-check'], cwd=slot,

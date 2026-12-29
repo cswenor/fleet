@@ -1148,15 +1148,18 @@ class LaneThreadTests(unittest.TestCase):
         subprocess.run(['git', 'init', '-q', self.slot], check=True)
         known = subprocess.check_output(['git', 'hash-object', '-w', '--stdin'], input='known',
                                         cwd=self.slot, text=True).strip()
+        other = Path(self.slot) / 'foreign'
+        subprocess.run(['git', 'init', '-q', str(other)], check=True)
         self.thread('open')
         body = f'Known: {known}'
-        question = self.invoke_cli('thread', 'question', 'TASK-1', '--body', body, expected_stderr='')
+        with patch.dict(os.environ, {'GIT_DIR': str(other / '.git')}):
+            question = self.invoke_cli('thread', 'question', 'TASK-1', '--body', body, expected_stderr='')
         self.assertEqual(self.delivered[-1]['--body'], body)
         self.answer_oid_probe(question)
 
         body = 'Git unavailable: 1234567890abcdef1234567890abcdef12345678'
-        with (patch.dict(os.environ, {'GIT_DIR': str(Path(self.slot) / 'not-a-repository')}),
-              patch.object(subprocess, 'run', wraps=subprocess.run) as git):
+        subprocess.run(['git', 'config', 'core.repositoryformatversion', '999'], cwd=self.slot, check=True)
+        with patch.object(subprocess, 'run', wraps=subprocess.run) as git:
             self.invoke_cli('thread', 'result', 'TASK-1', '--body', body, expected_stderr='')
         git.assert_called_once()
         self.assertEqual(self.delivered[-1]['--body'], body)
