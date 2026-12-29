@@ -11,7 +11,9 @@ container, and every tagged image, including `*rollback*` tags. It records
 the image ID from the running Compose containers before applying and keeps
 that outgoing image for this apply. No tags or retention state are written.
 If the outgoing image is unknown (including no running containers or a mixed
-deployment), apply skips cleanup.
+deployment), apply skips cleanup. If status cannot complete the advisory hold-label
+lookup, it reports `advisory_gap` with a short reason and apply skips cleanup with
+that reason; `healthy` remains based on the blocking runtime checks.
 
 Candidates must have a digest in the exact bot repository, no tag, and no
 references in another repository. Images without repository evidence are
