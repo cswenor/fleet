@@ -86,7 +86,7 @@ session_evidence() {
   local log=$1 path i=0 files='{}'
   shift
   local sources=()
-  for path in "$dir/diff.patch" "$dir/target-policy.md" "$@"; do
+  for path in "$dir/diff.patch" "$@"; do
     # jq would silently replace invalid UTF-8 bytes before comparing them.
     iconv -f UTF-8 -t UTF-8 "$path" >/dev/null 2>&1 ||
       refuse "could not compare shown lines of $path: file is not readable UTF-8."
@@ -191,7 +191,7 @@ if jq -e 'type == "object" and (has("sha256") | not)' "$input" >/dev/null; then
     evidence=$(session_evidence "${logs[0]}") && jq -e '.sessions == 1 and .models > 0 and .efforts > 0
       and (.wrong_model or .wrong_effort or .other_tool | not) and (.missing | all(. == null)) and .verdict != null' \
       <<< "$evidence" >/dev/null; then
-    legacy+="; session shows Sol medium, complete patch/policy reads and $(jq -r .verdict <<< "$evidence"), not verified for publication"
+    legacy+="; session shows Sol medium, complete patch reads and $(jq -r .verdict <<< "$evidence"), not verified for publication"
   fi
   refuse "$legacy; rerun the pinned runner."
 fi

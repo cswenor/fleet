@@ -275,12 +275,13 @@ printf '%s\n' "$LIVE_PR"
         self.executable('omp', r'''
 test "$*" != '' && test -f review.yml && test -f review-input.json || exit 99
 for prompt do :; done
+case $prompt in @*) prompt=$(cat "${prompt#@}") ;; esac
 {
   echo '{"type":"session","id":"accepted-review"}'
   echo '{"type":"model_change","model":"openai-codex/gpt-6.2-sol","resolvedModelIsFallback":false}'
   echo '{"type":"thinking_level_change","thinkingLevel":"medium"}'
   jq -nc --arg prompt "$prompt" '{type:"message",message:{role:"user",content:[{type:"text",text:$prompt}]}}'
-  for file in diff.patch target-policy.md "${FAKE_HEAD_FILE:-tree/change.txt}"; do
+  for file in diff.patch "${FAKE_HEAD_FILE:-tree/change.txt}"; do
     test "$file" != diff.patch || test "${OMIT_PATCH_READ:-}" != yes || continue
     test "$file" != "${FAKE_HEAD_FILE:-tree/change.txt}" || test "${OMIT_HEAD_READ:-}" != yes || continue
     count=$(awk 'END {print NR}' "$file")
@@ -371,6 +372,65 @@ exit "${FAKE_REVIEW_EXIT:-0}"
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertFalse({'PASS', 'BASELINE-ONLY', 'WITHHOLD'}.intersection(result.stdout.splitlines()), result.stdout)
         self.assertIn(reason, result.stderr)
+
+    def read_ranges(self, content):
+        path = self.scratch / 'range-input'
+        path.write_bytes(content)
+        result = subprocess.run(
+            ['bash', '-c', f'source {shlex.quote(str(self.consumer / RUN_REVIEW))}; review_read_ranges "$1"',
+             'bash', str(path)],
+            cwd=self.consumer, env=self.env, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.splitlines()
+
+    def test_read_ranges_cover_line_and_byte_boundaries(self):
+        for count in (1, 300, 301, 2113):
+            with self.subTest(count=count):
+                ranges = self.read_ranges(('x\n' * count).encode())
+                self.assertEqual(ranges, [f'1-{min(count, 300)}:raw'] +
+                                 ([f'301-{count}:raw'] if count > 300 else []))
+        ranges = self.read_ranges(('a' * 39990 + '\n' + 'b' * 20 + '\n').encode())
+        self.assertEqual(ranges, ['1-1:raw', '2-2:raw'])
+        self.assertEqual(self.read_ranges(('z' * 40001 + '\nq\n').encode()), ['1-1:raw', '2-2:raw'])
+
+    def test_prompt_embeds_policy_and_lists_exact_patch_and_skill_reads(self):
+        self.prepare(head_changes={'change.txt': '\n'.join(f'candidate {i}' for i in range(301)) + '\n'})
+        code, contract = self.host_skills()
+        directory = self.packet()
+        prompt = (directory / 'prompt.txt').read_text()
+        policy_start = prompt.index('--- Begin full target policy ---')
+        policy_end = prompt.index('--- End full target policy ---')
+        brief_start = prompt.index('--- Begin brief context ---')
+        self.assertIn('Project policy.', prompt[policy_start:policy_end])
+        self.assertLess(policy_end, brief_start)
+        self.assertNotIn('candidate 300', prompt)
+        reads = prompt.split('Read every line of this list before the verdict, using read with :raw exactly as shown:\n', 1)[1]
+        reads = reads.split('Follow the bundled Fleet policy', 1)[0].splitlines()
+        expected = []
+        for path in (directory / 'diff.patch', code, contract):
+            lines = path.read_text().splitlines()
+            start = 1
+            while start <= len(lines):
+                end = min(start + 299, len(lines))
+                expected.append(f'{path}:{start}-{end}:raw')
+                start = end + 1
+        self.assertEqual(reads, expected)
+
+    def test_large_policy_is_prompt_input_not_a_required_read(self):
+        policy = ('policy line\n' * 15000).encode()
+        self.prepare(target_changes={'.omp/skills/fleet/references/review-policy.md': policy})
+        directory = self.packet()
+        checked = self.check(directory)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        session = (directory / 'session/reviewer.jsonl').read_text()
+        self.assertNotIn('target-policy.md', session)
+        prompt = directory / 'prompt.txt'
+        prompt.write_text(prompt.read_text().replace('policy line', 'changed policy line', 1))
+        review_input = json.loads((directory / 'review-input.json').read_text())
+        review_input['sha256']['prompt.txt'] = hashlib.sha256(prompt.read_bytes()).hexdigest()
+        (directory / 'review-input.json').write_text(json.dumps(review_input))
+        self.assert_refused(self.check(directory), 'prompt differs from the pinned template')
 
     def test_exact_run_in_consumer_and_stale_target(self):
         self.prepare()
@@ -656,7 +716,6 @@ exit "${FAKE_REVIEW_EXIT:-0}"
             ('gpt-6.2-sol', 'another-model', 'model was not exclusively Sol'),
             ('\"resolvedModelIsFallback\":false', '\"resolvedModelIsFallback\":true', 'model was not exclusively Sol'),
             ('\"medium\"', '\"high\"', 'thinking was not exclusively medium'),
-            ('\"toolCallId\":\"target-policy.md\"', '\"toolCallId\":\"unmatched\"', 'target-policy.md: lines 1-'),
             ('\"toolCallId\":\"diff.patch\"', '\"toolCallId\":\"unmatched\"', 'diff.patch: lines 1-'),
             ('\"PASS\"', '\"No verdict\"', 'one standalone PASS'),
         ):
