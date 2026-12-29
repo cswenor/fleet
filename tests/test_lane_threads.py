@@ -8,8 +8,9 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
-from unittest.mock import DEFAULT, patch
+from unittest.mock import DEFAULT, call, patch
 
 from fleet import cli, commands, lane_completion, lane_retirement, lane_threads, lanelog, launcher, mailbox, state
 from fleet.commands import CommandError, run
@@ -1126,8 +1127,10 @@ class LaneThreadTests(unittest.TestCase):
         self.branch.return_value = known + '\n'
         body = (f'Known: {known} {blob}\nUnknown: {unknown} ({unknown})\nShort: {unknown[:10]}\n'
                 f'Uppercase: {unknown.upper()}\nLong: {unknown}{"a" * 24}\n')
-        wire = body + "Fleet: not found in the lane's repository: 1234567890abcdef1234567890abcdef12345678"
-        stderr = ("Fleet: not found in the lane's repository: 1234567890abcdef1234567890abcdef12345678\n"
+        wire = body + ("Fleet: not found in the lane's repository or on GitHub (owner/project): "
+                       "1234567890abcdef1234567890abcdef12345678")
+        stderr = ("Fleet: not found in the lane's repository or on GitHub (owner/project): "
+                  "1234567890abcdef1234567890abcdef12345678\n"
                   'Copy the value from the command that reads it, or name the repository it belongs to.\n')
         for command, args in (
             ('question', ('--body', body)),
@@ -1135,8 +1138,13 @@ class LaneThreadTests(unittest.TestCase):
             ('result', ('--body', body)),
         ):
             with self.subTest(command=command):
-                with patch.object(subprocess, 'run', wraps=subprocess.run) as git:
+                with (patch.object(subprocess, 'run', wraps=subprocess.run) as git,
+                      patch.object(lane_threads.threads, 'gh', side_effect=commands.GhError(
+                          'commits', 422, 'gh: No commit found for SHA: ' + unknown)) as gh):
                     receipt = self.invoke_cli('thread', command, 'TASK-1', *args, expected_stderr=stderr)
+                gh.assert_called_once_with(
+                    self.c, 'api',
+                    'https://api.github.com/repos/owner/project/commits/1234567890abcdef1234567890abcdef12345678')
                 self.assertEqual(self.delivered[-1]['--body'], wire)
                 batch, = git.call_args_list
                 self.assertIn('--batch-check', batch.args[0])
@@ -1152,8 +1160,10 @@ class LaneThreadTests(unittest.TestCase):
         subprocess.run(['git', 'init', '-q', str(other)], check=True)
         self.thread('open')
         body = f'Known: {known}'
-        with patch.dict(os.environ, {'GIT_DIR': str(other / '.git')}):
+        with (patch.dict(os.environ, {'GIT_DIR': str(other / '.git')}),
+              patch.object(lane_threads.threads, 'gh') as gh):
             question = self.invoke_cli('thread', 'question', 'TASK-1', '--body', body, expected_stderr='')
+        gh.assert_not_called()
         self.assertEqual(self.delivered[-1]['--body'], body)
         self.answer_oid_probe(question)
 
@@ -1164,12 +1174,69 @@ class LaneThreadTests(unittest.TestCase):
         git.assert_called_once()
         self.assertEqual(self.delivered[-1]['--body'], body)
 
+    def test_question_keeps_unknown_or_github_known_values_silent(self):
+        subprocess.run(['git', 'init', '-q', self.slot], check=True)
+        self.thread('open')
+        oid = '1234567890abcdef1234567890abcdef12345678'
+        body = f'Evidence: {oid}'
+        for label, status, response, stderr in (
+            ('found', 200, '{"sha":"' + oid + '"}', ''),
+            ('network', None, '', 'gh: dial tcp: network unreachable'),
+            ('rate limit', 429, '{"message":"rate limit exceeded"}', ''),
+            ('server', 503, '{"message":"unavailable"}', ''),
+            ('other 422', 422, '{"message":"Validation Failed"}', 'gh: Validation Failed (HTTP 422)'),
+        ):
+            with self.subTest(label=label):
+                stdout = f'HTTP/2 {status}\r\n\r\n{response}' if status else ''
+                completed = subprocess.CompletedProcess([], int(status != 200), stdout, stderr)
+                with patch.object(commands, '_execute', return_value=completed) as execute:
+                    receipt = self.invoke_cli('thread', 'question', 'TASK-1', '--body', body, expected_stderr='')
+                execute.assert_called_once()
+                self.assertEqual(self.delivered[-1]['--body'], body)
+                self.answer_oid_probe(receipt)
+
+    def test_question_names_only_confirmed_missing_values(self):
+        subprocess.run(['git', 'init', '-q', self.slot], check=True)
+        local = subprocess.check_output(['git', 'hash-object', '-w', '--stdin'], input='local',
+                                        cwd=self.slot, text=True).strip()
+        remote = 'd307e0c9988e20d18c2da8d5c4ca07c1bc3e340b'
+        missing = '1234567890abcdef1234567890abcdef12345678'
+        body = f'Evidence: {remote} {local} {missing}'
+        note = ("Fleet: not found in the lane's repository or on GitHub (owner/project): "
+                "1234567890abcdef1234567890abcdef12345678")
+        self.thread('open')
+        with patch.object(lane_threads.threads, 'gh', side_effect=[
+                {'sha': remote}, commands.GhError('commits', 404)]) as gh:
+            self.invoke_cli('thread', 'question', 'TASK-1', '--body', body, expected_stderr=(
+                note + '\nCopy the value from the command that reads it, or name the repository it belongs to.\n'))
+        self.assertEqual(gh.call_args_list, [
+            call(self.c, 'api', 'https://api.github.com/repos/owner/project/commits/' + remote),
+            call(self.c, 'api', 'https://api.github.com/repos/owner/project/commits/' + missing),
+        ])
+        self.assertEqual(self.delivered[-1]['--body'], body + '\n' + note)
+
+    def test_question_does_not_wait_for_hung_gh(self):
+        subprocess.run(['git', 'init', '-q', self.slot], check=True)
+        gh = Path(self.slot) / 'gh'
+        gh.write_text('#!/bin/sh\nprintf "%s\\n" "$5" >> requests\nexec sleep 20\n')
+        gh.chmod(0o700)
+        self.thread('open')
+        body = 'Evidence: 1234567890abcdef1234567890abcdef12345678 d307e0c9988e20d18c2da8d5c4ca07c1bc3e340b'
+        with (patch.dict(os.environ, {'PATH': f'{self.slot}:{os.environ["PATH"]}'}),
+              patch.object(lane_threads.threads, '_OBJECT_LOOKUP_SECONDS', 0.5)):
+            started = time.monotonic()
+            self.invoke_cli('thread', 'question', 'TASK-1', '--body', body, expected_stderr='')
+            self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual(self.delivered[-1]['--body'], body)
+        self.assertEqual((gh.parent / 'requests').read_text(),
+                         'https://api.github.com/repos/owner/project/commits/1234567890abcdef1234567890abcdef12345678\n')
+
     def test_result_notes_at_most_ten_and_recovers_the_exact_native_body(self):
         subprocess.run(['git', 'init', '-q', self.slot], check=True)
         values = [f'{n + 100:040x}' for n in range(12)]
         body = 'Report: ' + ' '.join(values)
         wire = body + (
-            "\nFleet: not found in the lane's repository: "
+            "\nFleet: not found in the lane's repository or on GitHub (owner/project): "
             "0000000000000000000000000000000000000064, 0000000000000000000000000000000000000065, "
             "0000000000000000000000000000000000000066, 0000000000000000000000000000000000000067, "
             "0000000000000000000000000000000000000068, 0000000000000000000000000000000000000069, "
@@ -1177,9 +1244,14 @@ class LaneThreadTests(unittest.TestCase):
             "000000000000000000000000000000000000006c, 000000000000000000000000000000000000006d"
         )
         self.thread('open')
-        with redirect_stderr(StringIO()) as stderr:
+        with (redirect_stderr(StringIO()) as stderr,
+              patch.object(lane_threads.threads, 'gh', side_effect=commands.GhError('commits', 404)) as gh):
             self.cut_off_send(lambda: self.thread('result', body=body))
-        self.assertIn(values[-1], stderr.getvalue())
+        self.assertEqual(gh.call_args_list, [
+            call(self.c, 'api', f'https://api.github.com/repos/owner/project/commits/{oid}') for oid in values[:10]
+        ])
+        self.assertEqual(stderr.getvalue(), wire.removeprefix(body + '\n')
+                         + '\nCopy the value from the command that reads it, or name the repository it belongs to.\n')
         self.run_history(dict(self.native_history_row(), body=wire))
         with patch.object(lane_threads, '_sender_stopped'):
             self.assertEqual(self.reconcile_result()['message_id'], 'msg_original')

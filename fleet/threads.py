@@ -1,4 +1,5 @@
 """Pad-backed task identity; terminal-only replies are copied without consuming mail."""
+from http.client import HTTPException
 import json
 import math
 import os
@@ -6,18 +7,54 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from threading import Thread
 import time
 import uuid
-from . import legacy_pad, snapshot, state
-from .commands import json_run, run, orca, ordinary_git_env
+from . import github_api, legacy_pad, snapshot, state
+from .commands import CommandError, GhError, gh, json_run, run, orca, ordinary_git_env
 from .mailbox import request, MailboxError, send_with_receipt
 
 
 _OBJECT_ID = re.compile(r'(?<![0-9a-fA-F])[0-9a-f]{40}(?![0-9a-fA-F])')
+_OBJECT_LOOKUP_SECONDS = 10
 
 
-def _object_note(slot, body):
-    """Warn about unknown object IDs without making advisory Git failures fatal."""
+def _missing_on_github(c, ids):
+    deadline = time.monotonic() + _OBJECT_LOOKUP_SECONDS
+    missing = []
+    endpoint = f'https://api.github.com/repos/{c["repo"]}/commits/'
+
+    def lookup():
+        try:
+            session = github_api.Session(c, deadline=deadline)
+            session.require_app = bool(c.get('github', {}).get('read_auth'))
+            with session:
+                for oid in ids:
+                    session.check_deadline()
+                    try:
+                        gh(c, 'api', endpoint + oid)
+                    except GhError as error:
+                        session.check_deadline()
+                        if (error.status == 404 or
+                                (error.status == 422 and 'No commit found for SHA:' in str(error))):
+                            missing.append(oid)
+                    except github_api.BudgetLow:
+                        break
+                    except (CommandError, UnicodeError):
+                        continue
+        except (github_api.CollectionDeadlineExpired, CommandError, HTTPException, UnicodeError):
+            return
+
+    # App auth can outlast its socket timeouts (e.g. DNS or token cleanup).
+    # Do not let it delay message delivery or start another read after expiry.
+    worker = Thread(target=lookup, daemon=True)
+    worker.start()
+    worker.join(max(0, deadline - time.monotonic()))
+    return tuple(missing)
+
+
+def _object_note(c, slot, body):
+    """Advise only on IDs missing locally and rejected by the project's GitHub repo."""
     ids = list(dict.fromkeys(_OBJECT_ID.findall(body)))
     if not ids:
         return ''
@@ -38,16 +75,16 @@ def _object_note(slot, body):
     unknown = []
     for oid, row in zip(ids, rows):
         if row == oid + ' missing':
-            unknown.append(oid)
+            if len(unknown) < 10:
+                unknown.append(oid)
         elif not row.startswith(oid + ' ') or len(row.split()) != 3:
             return ''
-    if not unknown:
+    if not unknown or not (missing := _missing_on_github(c, unknown)):
         return ''
-    prefix = "Fleet: not found in the lane's repository: "
-    print(prefix + ', '.join(unknown)
-          + '\nCopy the value from the command that reads it, or name the repository it belongs to.',
+    note = f"Fleet: not found in the lane's repository or on GitHub ({c['repo']}): " + ', '.join(missing)
+    print(note + '\nCopy the value from the command that reads it, or name the repository it belongs to.',
           file=sys.stderr)
-    return ('' if body.endswith('\n') else '\n') + prefix + ', '.join(unknown[:10])
+    return ('' if body.endswith('\n') else '\n') + note
 
 
 INBOX_LIMIT = 64
@@ -289,7 +326,7 @@ def question(c, ref, body, subject=None, *, payload=None):
         # Unique native subthread prevents a late answer to an old question/attempt
         # from being interpreted as the next decision. Pad is the canonical task thread.
         token = task['id'] + '/' + key + '/' + str(uuid.uuid4())
-        body += _object_note(attempt['slot'], body)
+        body += _object_note(c, attempt['slot'], body)
         q = {'thread_id': token, 'body': body, 'subject': subject or ref + ': decision',
              'status': 'sending'}
         attempt['questions'][token] = q
@@ -411,7 +448,7 @@ def result(c, ref, body):
         pad(c, ref, f"Pad-Ref: {ref}\nFleet task thread: {task['id']}\nAttempt: {key}\nBranch: {attempt['branch']}\nSlot: {attempt['slot']}\nResult: {body}")
         receipt = request(c, 'send', '--from', caller, '--to', 'run:' + c['coordinator']['run'],
                           '--type', 'status', '--thread-id', attempt.get('thread_id', task['id']),
-                          '--subject', ref + ': result', '--body', body + _object_note(attempt['slot'], body))
+                          '--subject', ref + ': result', '--body', body + _object_note(c, attempt['slot'], body))
         attempt.update(settled=True, settled_at=time.time(), result=body)
         state.write(c, name, ledger)
         return {'thread_id': attempt.get('thread_id', task['id']), 'attempt': key,

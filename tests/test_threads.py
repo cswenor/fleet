@@ -16,6 +16,7 @@ class ThreadTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir()))
         self.addCleanup(self.temp.cleanup)
         self.c = {'_state': self.temp.name, 'root': self.temp.name, 'pad_workspace': 'scratch',
+                  'repo': 'owner/project',
                   'builder': {'slots': [self.temp.name]},
                   'coordinator': {'run': 'run_main', 'terminal': 'term_main'}}
         state.write(self.c, 'launches', {self.temp.name: {'id': 'one', 'ref': 'TASK-1', 'terminal': 'term_builder'}})
@@ -374,7 +375,9 @@ class ThreadTests(unittest.TestCase):
         subprocess.run(['git', 'init', '-q', self.temp.name], check=True)
         self.open()
         body = 'Evidence: 1234567890abcdef1234567890abcdef12345678'
-        wire = body + "\nFleet: not found in the lane's repository: 1234567890abcdef1234567890abcdef12345678"
+        wire = body + ("\nFleet: not found in the lane's repository or on GitHub (owner/project): "
+                       "1234567890abcdef1234567890abcdef12345678")
+        self.enterContext(patch.object(threads, 'gh', side_effect=threads.GhError('commits', 404)))
         self.enterContext(patch.object(threads, 'run', return_value='a' * 40 + '\n'))
         for args in (
             ['question', 'TASK-1', '--body', body],

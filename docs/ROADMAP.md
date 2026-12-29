@@ -141,9 +141,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
-**TASK-712:** [Task threads](main/task-threads.md#builder-task-threads) flag
-full object IDs missing from the lane repository without blocking delivery.
-The builder prompt asks for full commit and digest values from command output.
+**TASK-712 / TASK-713:** [Task threads](main/task-threads.md#builder-task-threads)
+check locally missing full object IDs against the project's GitHub repository
+before warning. Unavailable lookups do not warn. The builder prompt asks for
+full commit and digest values from command output.
 
 **TASK-708:** The [pinned review recipe](../.omp/skills/fleet/references/review-and-publication.md#run-and-check-independent-review)
 includes the target policy in the reviewer prompt, verifies every line of the
