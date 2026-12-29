@@ -141,6 +141,12 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-708:** The [pinned review recipe](../.omp/skills/fleet/references/review-and-publication.md#run-and-check-independent-review)
+includes the target policy in the reviewer prompt, verifies every line of the
+patch and listed SKILL.md files, and treats skill references as reading for
+the selected dimensions. Main supplies the PR, repository and target branch
+when checking a packet. Publication gates and consumer rollout are unchanged.
+
 **TASK-703:** The [pinned review recipe](../.omp/skills/fleet/references/review-and-publication.md#run-and-check-independent-review)
 uses fixed Git diff settings, requires both listed skills for every review and
 reports opened files separately from grep-only matches. Sibling runs match
@@ -936,6 +942,12 @@ Shared rollout is Main-owned.
 instructions via [`review.accepted_verdicts`](../README.md#publication-policy).
 Existing prompt text, review semantics, CI and App enforcement are unchanged.
 Project config updates and consumer resync are Main-owned.
+
+**TASK-708 (2026-12-29):** Review packets embed the full pinned policy in the
+prompt and list exact raw line ranges for the patch and required skill files;
+the checker verifies those reads while keeping verdict eligibility in the pinned
+project policy. Main supplies the review directory, PR, repository and target
+branch explicitly to the checker.
 
 **TASK-299 / TASK-300:** `watch-pr` reports supersession instead of a stale
 retryable outcome, including after a GitHub error. An event committed by the
