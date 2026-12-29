@@ -260,6 +260,7 @@ class ReviewOriginTests(unittest.TestCase):
         self.executable('ssh', '''
 test "$1" = git@github.com && test "$2" = "git-upload-pack '/owner/project.git'" || exit 99
 : > "$REVIEW_FETCH_LOG"
+unset GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 exec git upload-pack "$REVIEW_SOURCE"
 ''')
         self.executable('gh', '''
@@ -414,6 +415,10 @@ exit "${FAKE_REVIEW_EXIT:-0}"
         ordering.write_text('change.txt\ncafé.txt\n')
         attributes = self.scratch / 'attributes'
         attributes.write_text('change.txt -diff\n')
+        xdg_config = self.scratch / 'xdg-config'
+        default_attributes = xdg_config / 'git/attributes'
+        default_attributes.parent.mkdir(parents=True)
+        default_attributes.write_text('café.txt -diff\n')
         settings = {
             'diff.context': '0', 'diff.interHunkContext': '30', 'diff.noprefix': 'true',
             'diff.mnemonicPrefix': 'true', 'diff.algorithm': 'histogram', 'diff.renames': 'false',
@@ -424,7 +429,7 @@ exit "${FAKE_REVIEW_EXIT:-0}"
         }
         for key, value in settings.items():
             self.git('config', key, value)
-        changed = {'GIT_DIFF_OPTS': '--unified=1', 'COLUMNS': '32'}
+        changed = {'GIT_DIFF_OPTS': '--unified=1', 'COLUMNS': '32', 'XDG_CONFIG_HOME': str(xdg_config)}
         with self.subTest(direction='default runner, configured checker'):
             checked = self.check(standard, **changed)
             self.assertEqual(0, checked.returncode, checked.stderr)
@@ -436,6 +441,27 @@ exit "${FAKE_REVIEW_EXIT:-0}"
             checked = self.check(configured)
             self.assertEqual(0, checked.returncode, checked.stderr)
             self.assertEqual('PASS', checked.stdout.splitlines()[-1])
+
+    def test_packet_from_blobless_clone_reads_missing_base_blob(self):
+        self.prepare(target_changes={'change.txt': 'before change\n'})
+        upstream = self.consumer
+        old_blob = self.git('rev-parse', 'main:change.txt')
+        self.git('config', 'uploadpack.allowFilter', 'true')
+        self.git('config', 'uploadpack.allowAnySHA1InWant', 'true')
+        self.consumer = self.scratch / 'blobless'
+        subprocess.run(
+            ['git', 'clone', '-q', '--filter=blob:none', '--no-local', '--branch', 'change',
+             upstream.as_uri(), str(self.consumer)], env=self.env, check=True, capture_output=True,
+        )
+        self.git('remote', 'set-url', 'origin', self.origin)
+        self.assertIn(f'?{old_blob}', self.git(
+            'rev-list', '--objects', '--missing=print', self.target).splitlines())
+
+        directory = self.packet()
+        self.assertIn('-before change\n+candidate change\n', (directory / 'diff.patch').read_text())
+        checked = self.check(directory)
+        self.assertEqual(0, checked.returncode, checked.stderr)
+        self.assertEqual('PASS', checked.stdout.splitlines()[-1])
 
     def test_binary_summaries_print_both_paths_without_refusing(self):
         deleted = 'ancien résumé.md'

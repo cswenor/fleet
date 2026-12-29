@@ -92,13 +92,24 @@ review_diff() (
     review_fail 'pinned attribute helper is missing or not a regular file.'
   source=$(bash "$scratch/review-attr-source.sh" "$target" "$head" "$scratch/attributes.index")
 
+  # Let a partial clone fetch missing blobs for changed paths into scratch
+  # before the patch Git dir disconnects it from its promisor remote.
+  if review_git config --get-regexp '^remote\..*\.promisor$' >/dev/null ||
+     review_git config --get extensions.partialClone >/dev/null; then
+    review_git diff-tree --raw --no-abbrev --no-renames --ignore-submodules=none -r -z "$target" "$head" -- |
+      while IFS=' ' read -r -d '' old_mode new_mode old_oid new_oid _ && IFS= read -r -d '' _; do
+        case $old_mode in :100*|:120000) printf '%s\n' "$old_oid" ;; esac
+        case $new_mode in 100*|120000) printf '%s\n' "$new_oid" ;; esac
+      done | review_git cat-file --batch-check >/dev/null
+  fi
+
   # Only the pinned tree supplies attributes. A bare scratch Git dir also
   # excludes local diff drivers, info/attributes, and repository config.
   unset GIT_CONFIG_PARAMETERS GIT_COMMON_DIR GIT_WORK_TREE GIT_DIFF_OPTS
   export LC_ALL=C GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_COUNT=0 GIT_ATTR_NOSYSTEM=1
   export GIT_DIR="$scratch/patch.git"
   review_git init -q --bare --template= --object-format=sha1
-  local diff=(-c core.quotePath=true -c diff.suppressBlankEmpty=false --no-literal-pathspecs
+  local diff=(-c core.quotePath=true -c core.attributesFile=/dev/null -c diff.suppressBlankEmpty=false --no-literal-pathspecs
     --attr-source="$source" diff --no-color --no-ext-diff --no-textconv --ws-error-highlight=none
     --ignore-submodules=none --no-relative --submodule=short --stat=80 --patch
     --src-prefix=a/ --dst-prefix=b/ --abbrev=40 --unified=3 --inter-hunk-context=0
