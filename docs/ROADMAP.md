@@ -147,6 +147,10 @@ an explicit reason for any gap. Publication gates are unchanged; rollout is Main
 
 **TASK-690:** Automatic PARK resume after lane reuse was tried and rejected on 2026-12-26 because lanes have no common order of events; follow the [documented manual procedure](../.omp/skills/fleet/references/quota-and-park.md#after-the-lane-was-reused).
 
+**TASK-695:** Manual local reviews use the target-pinned [runner and checker](main/independent-review.md#run-the-pinned-recipe).
+Main still judges the brief context and findings. Review App-only projects,
+exact-head CI and merge authorization are unchanged. Consumer rollout is Main-owned.
+
 **TASK-689:** An [unchanged candidate resumed from PARK](../.omp/skills/fleet/references/quota-and-park.md#disposable-log-mode-park)
 can qualify for ordinary merge completion after the usual post-launch merge
 margin. Cross-repo PARK and external merge attribution are unchanged.

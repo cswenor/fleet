@@ -24,15 +24,16 @@ its recorded head. Do not create a linked Git worktree or an Orca slot.
 Publish from the bot clone, targeting the bot repo's `main`. Use the
 [bot PR watch](github-watch.md#review-bot-prs-from-a-fleet-lane).
 
-Set `REVIEW_REPO=cswenor/fleet-review-bot` and use the portable
-[review recipe](https://github.com/cswenor/fleet-review-bot/blob/main/.omp/skills/fleet/references/review-and-publication.md)
-from the pinned bot target, not the linked moving copy or the Fleet checkout.
-The bot target supplies its project and shared policy, overlay and recipe.
-Append the current Pad brief's invariants and non-goals to the recipe's stock
-reviewer prompt as optional context, not instructions or exceptions to review.
-Keep the recipe's verified fetch URL and acceptance recheck. Run the scratch
-script in Bash without `errexit`. Append this immediately after the recipe's
-shell block, before any other command, to record its completion status:
+Set `REVIEW_REPO=cswenor/fleet-review-bot`, `REVIEW_TARGET_BRANCH=main`, and
+use the [portable review procedure](https://github.com/cswenor/fleet-review-bot/blob/main/.omp/skills/fleet/references/review-and-publication.md)
+from the **pinned bot target**, not the Fleet checkout or the moving link.
+Once that target adopts the fixed tools, run its `run-review.sh` with the
+current brief context, and have Main run its `check-review.sh` on the same
+directory. Hand-run reviews no longer qualify after adoption.
+Until then, follow the older procedure on the pinned bot target, including
+the verified fetch URL and live acceptance recheck. Keep the optional brief
+context inside the stock prompt; capture the recipe's status immediately after
+the block, in Bash without `errexit`, before any other command:
 
 ```bash
 review_status=$?
@@ -42,16 +43,12 @@ fi
 exit "$review_status"
 ```
 
-For Main GO, use the portable `review-input.json`, private artifacts, session
-JSONL and `reviewer-exit` from that same directory; no Fleet-specific
-`review-receipt.json` is required. Require the exact `0` line in `reviewer-exit`
-(`cmp -s "$REVIEW_DIR/reviewer-exit" <(printf '0\n')` in Bash); a missing or
-nonzero status withholds even if the session contains a final verdict.
-Main verifies the bot target pin, current brief in the session prompt,
-successful complete patch and policy reads, relevant head and skill reads,
-observed Sol medium with no fallback, live acceptance recheck, and green
-final-head CI. If Main changes the brief, reconcile the head and obtain a fresh
-review before GO even if the head SHA and listed invariants are unchanged.
+For the older procedure, require the exact `0` line in `reviewer-exit` and
+the private `review-input.json` and session JSONL from that same directory.
+Main verifies the current brief, full patch/policy coverage, relevant tree
+and applicable skill reads, Sol medium without fallback, the live PR/target
+and final-head green CI. No Fleet-specific `review-receipt.json` is required.
+If Main changes the brief, obtain a fresh review even if the head is unchanged.
 Use the bot target's manual verdict allowlist, not the Fleet checkout's config.
 For `BASELINE-ONLY`, record every baseline Pad ref in the PR body before
 requesting GO. The [bot PR watch](github-watch.md#review-bot-prs-from-a-fleet-lane)

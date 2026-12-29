@@ -2,18 +2,21 @@
 
 ### Fleet manual publication
 
-Fleet PRs target `main`. Use the same `review-receipt.json` for Main GO and
-the builder's merge check. Set `PR_NUMBER` to the PR number and
-`REVIEW_RECEIPT` to the local receipt path. Main sets `GATED_HEAD`, `GATED_BASE`
-and `GATED_SESSION` from the accepted receipt's `head_sha`, `target_sha` and
-`session_id`. The guard reads the PR's target branch, its live tip
-(`baseRef.target.oid`) and the PR head in one GitHub query. The PR's
+Fleet PRs target `main`. Use the same verified `REVIEW_DIR` for Main GO and
+the builder's merge check. Set `PR_NUMBER` to the PR number. Main takes
+`GATED_HEAD` and `GATED_BASE` from the checked `review-input.json` and
+`GATED_SESSION` from the session JSONL. The guard reads the PR's target branch,
+its live tip (`baseRef.target.oid`) and the PR head in one GitHub query. The PR's
 `baseRefOid` can still reflect the base at its last push.
 The guard does not substitute for review or CI.
 
 ```bash
 check_manual_pr() {
   local live
+  local logs=("${REVIEW_DIR:?}"/session/*.jsonl)
+  { test "${#logs[@]}" -eq 1 &&
+  jq -ne --arg session "${GATED_SESSION:?}" \
+    '[inputs | select(.type == "session") | .id] == [$session]' "${logs[0]}" >/dev/null &&
   live=$(GH_HOST=github.com gh api graphql --hostname github.com -F pr="${PR_NUMBER:?}" -f query='
     query($pr: Int!) {
       repository(owner: "cswenor", name: "fleet") {
@@ -21,28 +24,26 @@ check_manual_pr() {
       }
     }' --jq '.data.repository.pullRequest') &&
   jq -e --arg pr "$PR_NUMBER" --arg head "${GATED_HEAD:?}" \
-    --arg base "${GATED_BASE:?}" --arg session "${GATED_SESSION:?}" \
-    --slurpfile receipt "${REVIEW_RECEIPT:?}" '
-      $receipt[0] as $r |
+    --arg base "${GATED_BASE:?}" --slurpfile input "$REVIEW_DIR/review-input.json" '
+      $input[0] as $r |
       ($r.target_repo | strings | ascii_downcase) == "cswenor/fleet" and
-      ($r.pr_number | tostring) == $pr and $r.session_id == $session and
+      ($r.pr_number | tostring) == $pr and
       $r.target_branch == "main" and .baseRef.name == $r.target_branch and
       $r.target_sha == $base and $r.base_sha == $base and .baseRef.target.oid == $base and
       .headRefOid == $head and $r.head_sha == $head
     ' <<< "$live" >/dev/null &&
-  command git --no-replace-objects merge-base --is-ancestor "$GATED_BASE" "$GATED_HEAD" || {
-      printf '%s\n' 'Withhold publication: live PR base/head, target ancestry or review receipt did not match.' >&2
+  command git --no-replace-objects merge-base --is-ancestor "$GATED_BASE" "$GATED_HEAD"; } || {
+      printf '%s\n' 'Withhold publication: live PR base/head, target ancestry or verified review did not match.' >&2
       return 1
     }
 }
 ```
 
-Main runs `check_manual_pr` after the [policy recheck](independent-review.md#independent-review)
+Main runs `check_manual_pr` after the [review checker](independent-review.md#run-the-pinned-recipe)
 and exact-head CI verification, just before recording
 **MERGE GO PR N HEAD FULL_SHA BASE TARGET_SHA REVIEW SESSION_ID**.
 The builder takes `PR_NUMBER`, `GATED_HEAD`, `GATED_BASE` and `GATED_SESSION`
-from that reply, not from a replacement receipt. Reconfirm the applicable
-policy paths against that receipt. The exact live target commit also pins
+from that reply, not from a replacement packet. The exact live target commit pins
 the policy blobs and overlay Main verified there. Run the guard and merge
 together, with no intervening work:
 
@@ -66,7 +67,7 @@ Main keeps at most one outstanding manual GO per repository.
 #### Fleet review carry
 
 Fleet adopts the [manual docs-only sync procedure](../../.omp/skills/fleet/references/manual-publication.md#carry-a-review-across-a-docs-only-target-sync).
-Match the original receipt to `REVIEW_DIR`. Load that guard from T2; substitute
+Use the original verified `REVIEW_DIR`. Load that guard from T2; substitute
 `check_carried_manual_pr --policy-path docs/main` for `check_manual_pr` for GO
 and merge, adding any other applicable policy paths. Keep Fleet's merge command
 and waiver rules below, including live `CLEAN` for a waiver.
@@ -84,10 +85,9 @@ cross-user exposure, data loss or corruption, broken core acceptance (including
 false approval), or broken build/CI.
 
 Record the PR, head, target tip, session, actual verdict and round, exact-head
-CI link, the live PR identity recheck (the wrapper does not run it for
-`WITHHOLD`), and each waived finding with its rationale and Pad backlog ref on
-the PR and Pad before GO. Keep the receipt unchanged. Both Main and builder
-run the live guard above. Head or target changes require new evidence and GO.
+CI link, the live PR identity recheck and each waived finding with its rationale
+and Pad backlog ref on the PR and Pad before GO. Keep the packet unchanged.
+Both Main and builder run the live guard above. Head or target changes require new evidence and GO.
 This waiver neither authorizes arming nor bypasses branch protection.
 `cswenor/fleet-review-bot` stays on the
 [Hestia Override route](../../.omp/skills/fleet/SKILL.md#review-overrides).
