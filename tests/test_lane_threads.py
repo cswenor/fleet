@@ -1482,8 +1482,7 @@ class LaneThreadTests(unittest.TestCase):
         self.branch.return_value = full_sha + '\n'
         stderr = StringIO()
         with redirect_stderr(stderr), patch.object(
-                lane_threads, '_inspect_git',
-                side_effect=['', '?? new.txt\n', '', '?? new.txt\n']):
+                lane_threads, '_inspect_git', side_effect=['', '?? new.txt\n']):
             self.thread('report', kind='release_ready', pr=42, head=full_sha, text='Gate evidence')
         self.assertIn('untracked files: new.txt', stderr.getvalue())
         self.assertEqual(len(self.delivered), 1)
@@ -1492,6 +1491,45 @@ class LaneThreadTests(unittest.TestCase):
         with patch.object(lane_threads, '_inspect_git', return_value='\n'.join(names) + '\n'):
             with self.assertRaisesRegex(ValueError, r'file-0\.txt.*file-9\.txt.*and 2 more'):
                 self.thread('report', kind='review_request', pr=42, head=full_sha, text='Review')
+
+    def test_report_checkout_state_uses_authoritative_git_status(self):
+        with patch.object(lane_threads, 'run', side_effect=run):
+            with tempfile.TemporaryDirectory() as temp:
+                repo = Path(temp)
+                subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+                subprocess.run(['git', '-C', str(repo), 'config', 'user.email', 'test@example.com'], check=True)
+                subprocess.run(['git', '-C', str(repo), 'config', 'user.name', 'Test'], check=True)
+                (repo / 'tracked.txt').write_text('base\n')
+                (repo / '.gitignore').write_text('ignored.txt\n')
+                subprocess.run(['git', '-C', str(repo), 'add', '.'], check=True)
+                subprocess.run(['git', '-C', str(repo), 'commit', '-qm', 'base'], check=True)
+
+                (repo / 'tracked.txt').write_text('unstaged\n')
+                with self.assertRaisesRegex(ValueError, 'tracked.txt'):
+                    lane_threads._report_checkout_state(str(repo))
+                subprocess.run(['git', '-C', str(repo), 'restore', 'tracked.txt'], check=True)
+
+                (repo / 'tracked.txt').write_text('staged\n')
+                subprocess.run(['git', '-C', str(repo), 'add', 'tracked.txt'], check=True)
+                with self.assertRaisesRegex(ValueError, 'tracked.txt'):
+                    lane_threads._report_checkout_state(str(repo))
+                subprocess.run(['git', '-C', str(repo), 'reset', '-q', '--hard', 'HEAD'], check=True)
+
+                stderr = StringIO()
+                (repo / 'new.txt').write_text('new\n')
+                with redirect_stderr(stderr):
+                    lane_threads._report_checkout_state(str(repo))
+                self.assertIn('new.txt', stderr.getvalue())
+
+                stderr = StringIO()
+                (repo / 'ignored.txt').write_text('ignored\n')
+                with redirect_stderr(stderr):
+                    lane_threads._report_checkout_state(str(repo))
+                self.assertNotIn('ignored.txt', stderr.getvalue())
+
+                with patch.dict(os.environ, {'GIT_INDEX_FILE': str(repo / '.git' / 'alternate-index')}):
+                    with self.assertRaisesRegex(ValueError, 'GIT_INDEX_FILE'):
+                        lane_threads._report_checkout_state(str(repo))
 
     def test_external_typed_report_verifies_live_pr_before_recording_one_question(self):
         self.thread('open')

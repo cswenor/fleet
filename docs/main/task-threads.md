@@ -188,9 +188,11 @@ fleet --config CONFIG thread wait TASK-N --timeout 600
 
 Kinds: `release_ready`, `review_request`, `ci_failed`, `result`. Use typed
 reports for Main actions, not ordinary FYI status. Before sending `release_ready`,
-`review_request`, or `result`, the task slot must have no uncommitted tracked
-files; Fleet names the files and refuses the report otherwise. Untracked files
-are allowed but noted on stderr. `ci_failed` is allowed during a fix. Each sends one native question
+`review_request`, or `result`, Fleet looks once at the task slot and refuses when
+tracked files are uncommitted, naming them; untracked files are only noted.
+This catches a forgotten commit. It is not a publication gate: later edits, and
+files hidden from git status, are not seen. `ci_failed` does not inspect status
+and remains allowed during a fix. Each sends one native question
 with `payload.fleet_report` containing `ref`, `kind`, `pr`, `head`; the head is
 a full commit SHA. Summary rows append kind/PR/head. They share question
 ownership, pending/ambiguous-send guards, unique native subthreads and durable
