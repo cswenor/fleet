@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import json
 import os
@@ -384,6 +385,43 @@ exit "${FAKE_REVIEW_EXIT:-0}"
         self.assert_refused(self.run_review(), 'review head must contain the pinned target tip')
         self.check_publication(self.consumer, self.env, directory, review_input, newer)
         self.check_fleet_publication(self.consumer, self.env, directory, review_input, newer)
+
+    def test_binary_summaries_print_both_paths_without_refusing(self):
+        deleted = 'ancien résumé.md'
+        added = 'new café.png'
+        renamed_from = 'avant été.bin'
+        renamed_to = 'après été.bin'
+        binary = b'\0row\n' * 100
+        picture = base64.b64decode(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR5sAAAAASUVORK5CYII=')
+        self.prepare(
+            target_changes={deleted: '# Old guide\n'.encode('utf-16'), renamed_from: binary},
+            head_changes={deleted: None, added: picture, renamed_from: None, renamed_to: binary + b'\0new\n',
+                          'change.txt': 'Binary files a/pretend and b/pretend differ\n'})
+        directory = self.packet()
+        patch = (directory / 'diff.patch').read_text()
+        self.assertIn('rename from ', patch)
+        self.assertIn('+Binary files a/pretend and b/pretend differ\n', patch)
+        checked = self.check(directory)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertEqual(checked.stdout.splitlines()[-1], 'PASS')
+        heading = 'Binary summaries in diff.patch (old and new paths):\n'
+        self.assertIn(heading, checked.stdout)
+        listing = checked.stdout.split(heading)[1].split('\n\n')[0]
+        self.assertCountEqual(listing.splitlines(), [
+            f'"a/{deleted}" and /dev/null',
+            f'/dev/null and "b/{added}"',
+            f'"a/{renamed_from}" and "b/{renamed_to}"',
+            'a/late.bin and b/late.bin',
+        ])
+
+    def test_no_binary_summaries_when_only_hunk_text_matches(self):
+        self.prepare(head_changes={'late.bin': b'payload\n' * 1024 + b'\0before\n',
+                                   'change.txt': 'Binary files a/pretend and b/pretend differ\n'})
+        checked = self.check(self.packet())
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertIn('Binary summaries in diff.patch (old and new paths):\n(none)\n', checked.stdout)
+        self.assertEqual(checked.stdout.splitlines()[-1], 'PASS')
 
     def test_wrong_origin_rewrite_or_unauthorized_pr_stops_before_fetch(self):
         self.prepare()

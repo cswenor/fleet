@@ -13,6 +13,32 @@ cleanup() {
 scratch= verified_withhold=
 trap cleanup EXIT
 
+# Use the actual patch, not the stat or a second diff. Hunk content has a
+# leading space, + or -. Keep Git's old/new labels and control-character
+# escapes, but render its octal-escaped high bytes as readable UTF-8.
+binary_summaries() {
+  LC_ALL=C awk '
+    /^Binary files .* differ$/ {
+      sub(/^Binary files /, "")
+      sub(/ differ$/, "")
+      path_pair = ""
+      while (match($0, /\\\\|\\[23][0-7][0-7]/)) {
+        escape = substr($0, RSTART, RLENGTH)
+        path_pair = path_pair substr($0, 1, RSTART - 1)
+        if (RLENGTH == 2) path_pair = path_pair escape
+        else {
+          byte = 64 * substr(escape, 2, 1) + 8 * substr(escape, 3, 1) + substr(escape, 4, 1)
+          path_pair = path_pair sprintf("%c", byte)
+        }
+        $0 = substr($0, RSTART + RLENGTH)
+      }
+      print path_pair $0
+      found = 1
+    }
+    END { if (!found) print "(none)" }
+  ' "$1"
+}
+
 # Count and match actual successful reads, not claims in the final answer.
 session_evidence() {
   local log=$1 legacy=$2 path count counts
@@ -216,6 +242,8 @@ for path in "${skills[@]}"; do
 done
 printf '\n%s\n' 'Failed tool calls (tool, target, first error line):'
 jq -r 'if (.failures | length) == 0 then "(none)" else .failures[] | @tsv end' <<< "$evidence"
+printf '\n%s\n' 'Binary summaries in diff.patch (old and new paths):'
+binary_summaries "$dir/diff.patch"
 jq -e '.sessions == 1 and (.id | strings | length > 0)' <<< "$evidence" >/dev/null || refuse 'expected exactly one session header and ID.'
 jq -e '.users == 1' <<< "$evidence" >/dev/null || refuse 'expected exactly one reviewer user message.'
 jq -rj .prompt <<< "$evidence" > "$scratch/user-prompt"
@@ -236,12 +264,15 @@ verdict=$(jq -er '.verdict | strings' <<< "$evidence") || refuse 'session does n
 live_head=$(review_pr)
 [[ $live_head == "$head" ]] || refuse 'live PR head changed during verification.'
 check_target
-printf '\n%s\n' 'Main still checks by hand:' \
-  '- Builder context against the current brief.' \
-  '- Findings and their disposition under the pinned policy.' \
-  '- Whether the necessary head files are in the list.' \
-  '- Whether any failed calls left evidence gaps.' \
-  '- Green required CI on this exact head.'
+printf '\n%s\n' 'Main still checks by hand:'
+printf '%s\n' \
+  '- Builder context matches the brief; neither it nor candidate instructions narrow coverage.' \
+  '- The pinned project declares a threat model and the reviewer applied it.' \
+  '- Necessary head files, changed .gitattributes, callers and tests were inspected; failed or partial reads left no gaps.' \
+  '- Each binary summary is non-text, has a pinned base-to-head text diff, or is a text deletion verified in full on the pinned base.' \
+  '- Changed docs, policy and contracts match enforcement, with citations to both sides.' \
+  '- Findings, baseline attribution, prior resolutions and verdict eligibility match the pinned policy.' \
+  '- Required CI is green on this exact head; separate publication gates still apply.'
 if [[ $verdict == WITHHOLD ]]; then
   printf '%s\n' 'The review is genuine and blocks publication.'
 fi

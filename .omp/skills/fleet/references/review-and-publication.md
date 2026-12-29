@@ -73,9 +73,11 @@ The last stdout line is the verified verdict. Exit 0 means `PASS` or
 Exit 1 is refusal with no verdict line. Hand-run reviews and old receipts
 do not qualify after adoption; inspect for diagnosis and rerun to qualify.
 
-Main checks printed context against the current brief, the findings, whether
-the list covers necessary head files, whether failed calls left evidence gaps,
-and required green CI on that exact head. Failed calls alone do not refuse.
+Main uses the printed manual checks for brief and threat-model fit,
+coverage, findings and exact-head CI. The binary-summary list shows both
+patch labels (`/dev/null` for an absent side). Distinguish real binaries
+from text: verify deleted text on the pinned base and require a text diff
+for other text changes. A summary or failed call alone does not refuse.
 The overlay and tool flags disable discovery, fallback, advisors and delegation;
 they are not an OS sandbox. Do not resume or override the run. A changed brief
 requires fresh review even without a new head.

@@ -141,6 +141,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-699:** The [pinned review checker](../.omp/skills/fleet/references/review-and-publication.md#run-and-check-independent-review)
+lists binary patch summaries so Main can catch text changes hidden by Git.
+The manual checks also call out threat-model, attributes and contract coverage.
+Review eligibility, CI and merge authorization are unchanged.
+
 **TASK-698:** The [pinned review checker](main/independent-review.md#run-the-pinned-recipe)
 requires applicable host skill reads and pinned head evidence, lists failed
 tool calls and leaves a verified `WITHHOLD` blocking (exit 3). Main still
