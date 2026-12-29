@@ -179,6 +179,8 @@ class DeploymentTests(unittest.TestCase):
 
         def observed_status(*args, **kwargs):
             events.append('status')
+            if scenario == 'status-unavailable':
+                raise IncompleteRead(b'private partial body')
             if scenario == 'truncated':
                 return {'healthy': True, 'advisory_gap': {
                     'field': 'hold_label', 'reason': 'hold label lookup failed'}}
@@ -247,7 +249,9 @@ class DeploymentTests(unittest.TestCase):
             self.assertEqual(events, ['compose'])
             for scenario, reason in [('no-running', 'outgoing'), ('mixed', 'outgoing'),
                                      ('inventory-error', 'outgoing'), ('unhealthy', 'not healthy'),
-                                     ('truncated', 'hold label lookup failed'), ('post-inventory-error', 'inventory unavailable')]:
+                                     ('status-unavailable', 'status is unavailable'),
+                                     ('truncated', 'hold label lookup failed'),
+                                     ('post-inventory-error', 'inventory unavailable')]:
                 with self.subTest(scenario=scenario):
                     containers[project_container] = previous
                     events.clear()
