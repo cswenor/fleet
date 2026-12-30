@@ -1186,7 +1186,8 @@ class RestartTests(unittest.TestCase):
             self.assertEqual(journal.read_bytes(), seed)
             self.assertEqual((self.sent, self.created), ([], 0))
 
-        assert_refused('is not at live origin main')
+        assert_refused('current branch has unpushed work; push a backup, then launch again:\n'
+                       f'git -C {self.slot} push origin {wip}:refs/heads/backup/{branch}-{wip[:10]}')
         git('switch', 'main')
         assert_refused('is not at live origin main')
         self.assertEqual(git('rev-parse', branch), wip)

@@ -80,7 +80,8 @@ any PR; creating a local tracking branch is not recovery.
 If launch refuses unpushed work or retirement notes local commits, check for
 workflows that run on every push. Run the printed
 `git -C SLOT push origin SHA:refs/heads/backup/BRANCH-SHA10`, then launch again.
-Keep the backup off the task branch name; Fleet preserves the local branch.
+Keep the backup off the task branch name. If no command is shown, verify the
+lane's origin before backing up.
 
 Ownership refusal precedes Fleet's checkout, branch creation and reservation.
 `before_launch` still runs before branch preparation; fetch may refresh tracking

@@ -655,7 +655,7 @@ class LaneRetirementTests(unittest.TestCase):
         return lane_retirement.retire(self.c, self.slot, 'launch', attest_no_pr=True,
                                       evidence='PR #42 closed without merge.')
 
-    def retire_no_pr_with_checkout(self, *, local_commit):
+    def retire_no_pr_with_checkout(self, *, local_commit, wrong_push_url=False, reconcile_exit=False):
         def git(*args):
             return run(['git', *args], self.slot).strip()
 
@@ -667,6 +667,11 @@ class LaneRetirementTests(unittest.TestCase):
         git('clone', '--bare', self.slot, remote)
         git('remote', 'add', 'origin', remote)
         git('fetch', 'origin')
+        git('remote', 'set-url', 'origin', 'https://github.com/test/project')
+        if wrong_push_url:
+            git('remote', 'set-url', '--push', 'origin', 'https://github.com/other/project')
+        if reconcile_exit:
+            self.sent = CommandError('lost exit reply')
         if local_commit:
             git('commit', '-qm', 'Local investigation', '--allow-empty')
         head = git('rev-parse', 'HEAD')
@@ -682,13 +687,32 @@ class LaneRetirementTests(unittest.TestCase):
               patch.object(sys, 'argv', ['fleet', 'retire', '--slot', self.slot, '--launch', 'launch',
                                          '--attest-no-pr', '--evidence', 'Investigation completed']),
               redirect_stdout(stdout), redirect_stderr(stderr)):
-            self.assertEqual(cli.main(), 0, stderr.getvalue())
-        self.assertEqual((json.loads(stdout.getvalue())['phase'], self.fold().phase), ('FREE', 'FREE'))
+            self.assertEqual(cli.main(), 2 if reconcile_exit else 0, stderr.getvalue())
+        if reconcile_exit:
+            self.assertIn('exit delivery unknown', stderr.getvalue())
+            self.assertEqual(self.reconcile(6)['phase'], 'SETTLED')
+            stderr = StringIO()
+            with redirect_stderr(stderr):
+                self.assertEqual(self.reconcile(7)['phase'], 'FREE')
+        else:
+            self.assertEqual(json.loads(stdout.getvalue())['phase'], 'FREE')
+        self.assertEqual(self.fold().phase, 'FREE')
         self.assertEqual(git('rev-parse', 'HEAD'), head)
         return head, stderr.getvalue()
 
     def test_attested_no_pr_retirement_names_backup_for_local_commit(self):
         head, note = self.retire_no_pr_with_checkout(local_commit=True)
+        self.assertEqual(note, f'fleet: note: 1 commit not in origin tracking refs at HEAD {head}; '
+                               'push a backup, then launch again:\n'
+                               f'git -C {self.slot} push origin {head}:refs/heads/backup/task-{head[:10]}\n')
+
+    def test_no_pr_retirement_leaves_wrong_push_url_for_operator_verification(self):
+        head, note = self.retire_no_pr_with_checkout(local_commit=True, wrong_push_url=True)
+        self.assertEqual(note, f'fleet: note: 1 commit not in origin tracking refs at HEAD {head}; '
+                               'verify the lane origin before backing up.\n')
+
+    def test_reconciled_no_pr_retirement_names_backup_for_local_commit(self):
+        head, note = self.retire_no_pr_with_checkout(local_commit=True, reconcile_exit=True)
         self.assertEqual(note, f'fleet: note: 1 commit not in origin tracking refs at HEAD {head}; '
                                'push a backup, then launch again:\n'
                                f'git -C {self.slot} push origin {head}:refs/heads/backup/task-{head[:10]}\n')

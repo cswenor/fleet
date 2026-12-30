@@ -393,6 +393,10 @@ def _backup_guidance(slot, branch, head):
     return f'push a backup, then launch again:\n{push}'
 
 
+def _unpushed_work(slot, branch, head):
+    return ValueError('launch withheld: current branch has unpushed work; ' + _backup_guidance(slot, branch, head))
+
+
 def _require_unused_task_tip(branch, commit, main):
     if commit != main:
         raise ValueError(f'launch withheld: existing task branch {branch} is not at live origin main; '
@@ -698,6 +702,9 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
             head = git('rev-parse', 'HEAD').strip()
             if head != origin_main:
                 if not has_origin_backup(current, head):
+                    origin_git('fetch', '--prune', 'origin')
+                    if git('rev-list', head, '--not', '--remotes=origin').strip():
+                        raise _unpushed_work(slot, current, head)
                     _require_unused_task_tip(current, head, origin_main)
                 backed_up_head = head
         if backed_up_head is None:
@@ -724,8 +731,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
                        '--head', current, '--limit', '1', '--json', 'headRefOid')
         if ((not published or published[0].get('headRefOid') != head)
                 and not (logged and has_origin_backup(current, head))):
-            raise ValueError('launch withheld: current branch has unpushed work; '
-                             + _backup_guidance(slot, current, head))
+            raise _unpushed_work(slot, current, head)
     slug = re.sub(r'[^a-z0-9]+', '-', item['title'].lower()).strip('-')[:80].rstrip('-')
     base = (f'{ref.lower()}-after-{abandoned["launch_id"]}' if abandoned
             else ref.lower() + ('-' + slug if slug else ''))

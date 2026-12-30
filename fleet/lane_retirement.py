@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 from . import health, lane_threads, lanelog, legacy_pad, state, steering, threads
 from .commands import CommandError, gh, json_run, orca, ordinary_git_env, run
 from .lane_completion import _NO_PR, select_attested_merge, select_attested_no_pr, select_merge
-from .launcher import _backup_guidance, _exact_tree
+from .launcher import _backup_guidance, _check_launch_origin, _exact_tree
 from .restart import _idle, _process_exited
 
 
@@ -104,10 +104,13 @@ def _release(c, log, settled, tree, *, previous=None):
         raise ValueError('exact exited pane or slot vacancy unconfirmed; reconcile required')
     proof = (_closed_pane(c, settled, tree, exit_proof['process']) if pane_close else
              {'source': 'orca_terminal_show_and_inventory', 'tab': closed['tabId'], 'leaf': closed['leafId']})
-    return log.append('release', {'launch_id': settled.launch_id, 'shell': {
+    released = log.append('release', {'launch_id': settled.launch_id, 'shell': {
         **_exact(settled), 'observed_slot': settled.slot, 'observed_seq': settled.seq,
         'state': 'WITNESSED-CLOSED', 'proof': proof,
     }}, expected_seq=settled.seq)
+    if settled.evidence.get('completion', {}).get('kind') != 'merge':
+        _note_local_commits(c, tree['path'], settled.request.get('branch'))
+    return released
 
 
 def _completion(c, lane, pr, *, attestation=None, match_ready_pr=False, cutoff_boundary=False):
@@ -384,7 +387,7 @@ def _abandon(c, lane, slot, attestation):
             'outstanding_steering': outstanding, 'attestation': attestation}
 
 
-def _note_local_commits(slot, launch_branch):
+def _note_local_commits(c, slot, launch_branch):
     # Advisory only. Do not fetch, change refs, or make release depend on Git inspection.
     env = ordinary_git_env()
 
@@ -399,11 +402,17 @@ def _note_local_commits(slot, launch_branch):
         count = int(git('rev-list', '--count', head, '--not', '--remotes=origin'))
         if count:
             branch = git('branch', '--show-current') or launch_branch
-            if not branch:
-                return
+            guidance = 'verify the lane origin before backing up.'
+            if branch:
+                try:
+                    _check_launch_origin(c, slot, purpose='retirement backup', env=env)
+                except (CommandError, OSError, ValueError):
+                    pass
+                else:
+                    guidance = _backup_guidance(slot, branch, head)
             commits = 'commit' if count == 1 else 'commits'
-            print(f'fleet: note: {count} {commits} not in origin tracking refs at HEAD {head}; '
-                  + _backup_guidance(slot, branch, head), file=sys.stderr)
+            print(f'fleet: note: {count} {commits} not in origin tracking refs at HEAD {head}; {guidance}',
+                  file=sys.stderr)
     except (CommandError, OSError, ValueError):
         # A successfully retired lane must stay successful even without Git evidence.
         pass
@@ -510,20 +519,18 @@ def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, e
                 raise ValueError('close reply unconfirmed; do not close again; reconcile required')
             settled = _settle(log, pending, _closed_pane(c, pending, tree, process))
             released = _release(c, log, settled, tree)
-        else:
-            try:
-                result = orca(c, 'terminal', 'send', '--terminal', lane.terminal, '--text', '/exit', '--enter')
-            except (CommandError, OSError) as exc:
-                raise ValueError('exit delivery unknown; do not resend /exit; reconcile required') from exc
-            send = result.get('send') if isinstance(result, dict) else None
-            prompt = send.get('prompt') if isinstance(send, dict) else None
-            if (not isinstance(prompt, dict) or send.get('accepted') is not True
-                    or send.get('handle') != lane.terminal or prompt.get('processIncarnation') != lane.incarnation):
-                raise ValueError('exit reply does not match the journaled pane; do not resend /exit; reconcile required')
-            witness = _wait_exited(c, pending, process)
-            settled = _settle(log, pending, {**witness, 'exit_input': 'orca_terminal_send_accepted'})
-            released = _release(c, log, settled, tree, previous=(terminal['tabId'], terminal['leafId']))
-        if completion is None or completion['kind'] != 'merge':
-            _note_local_commits(slot, lane.request.get('branch'))
+            return {'launch_id': launch_id, 'terminal': lane.terminal, 'phase': released.phase, 'seq': released.seq}
+        try:
+            result = orca(c, 'terminal', 'send', '--terminal', lane.terminal, '--text', '/exit', '--enter')
+        except (CommandError, OSError) as exc:
+            raise ValueError('exit delivery unknown; do not resend /exit; reconcile required') from exc
+        send = result.get('send') if isinstance(result, dict) else None
+        prompt = send.get('prompt') if isinstance(send, dict) else None
+        if (not isinstance(prompt, dict) or send.get('accepted') is not True
+                or send.get('handle') != lane.terminal or prompt.get('processIncarnation') != lane.incarnation):
+            raise ValueError('exit reply does not match the journaled pane; do not resend /exit; reconcile required')
+        witness = _wait_exited(c, pending, process)
+        settled = _settle(log, pending, {**witness, 'exit_input': 'orca_terminal_send_accepted'})
+        released = _release(c, log, settled, tree, previous=(terminal['tabId'], terminal['leafId']))
         return {'launch_id': launch_id, 'terminal': lane.terminal, 'phase': released.phase, 'seq': released.seq,
                 **({'outcome': released.evidence['outcome']} if 'outcome' in released.evidence else {})}
