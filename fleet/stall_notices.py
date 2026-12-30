@@ -189,6 +189,8 @@ def _deliver(c, row, episodes, episode, name, current, subject, body, escalation
 
 
 _UNAVAILABLE = 'unavailable-notifications'
+_MISSING_JOURNAL = 'journaled OMP session log missing'
+_SHELL_PROMPT = 'journaled OMP session no longer at the pane (shell prompt)'
 
 
 def _unavailable(c, row, episodes, reason):
@@ -258,16 +260,19 @@ def notify(c, snapshot):
                     started = _started(c, row)
                 if started is None:
                     continue
-                if slot in unavailable and unavailable[slot]['launch_id'] != started.launch_id:
+                # STARTED clears projection failures even when the screen is unreadable.
+                if (episode := unavailable.get(slot)) and (
+                        episode['launch_id'] != started.launch_id
+                        or episode['reason'] not in (_MISSING_JOURNAL, _SHELL_PROMPT)):
                     _clear_unavailable(c, unavailable, slot)
                 if _missing_journal(started):
-                    _unavailable(c, row, unavailable, 'journaled OMP session log missing')
+                    _unavailable(c, row, unavailable, _MISSING_JOURNAL)
                     continue
                 screen = _screen(c, slot, started)
                 if screen is None:
                     continue  # Unknown screen evidence neither confirms nor clears a session loss.
                 if health.shell_ready(screen[1]):
-                    _unavailable(c, row, unavailable, 'journaled OMP session no longer at the pane (shell prompt)')
+                    _unavailable(c, row, unavailable, _SHELL_PROMPT)
                 else:
                     _clear_unavailable(c, unavailable, slot)
                 lane = started if _stall_eligible(c, started) else None
