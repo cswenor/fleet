@@ -141,6 +141,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-714:** Retirement notes local commits and ordinary launch refusals link to
+[Local commits](main/local-commits.md). Launch branch checks are unchanged.
+An accepted launch waits up to 60 seconds for its startup journal and prints
+the exact reconciliation command if startup is still unconfirmed.
+
 **TASK-712 / TASK-713:** [Task threads](main/task-threads.md#builder-task-threads)
 check locally missing full object IDs against the project's GitHub repository
 before warning. Unavailable lookups do not warn. The builder prompt asks for

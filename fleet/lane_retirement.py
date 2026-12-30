@@ -6,7 +6,7 @@ import sys
 from urllib.parse import urlencode
 
 from . import health, lane_threads, lanelog, legacy_pad, state, steering, threads
-from .commands import CommandError, gh, json_run, orca
+from .commands import CommandError, gh, json_run, orca, ordinary_git_env, run
 from .lane_completion import _NO_PR, select_attested_merge, select_attested_no_pr, select_merge
 from .launcher import _exact_tree
 from .restart import _idle, _process_exited
@@ -104,10 +104,13 @@ def _release(c, log, settled, tree, *, previous=None):
         raise ValueError('exact exited pane or slot vacancy unconfirmed; reconcile required')
     proof = (_closed_pane(c, settled, tree, exit_proof['process']) if pane_close else
              {'source': 'orca_terminal_show_and_inventory', 'tab': closed['tabId'], 'leaf': closed['leafId']})
-    return log.append('release', {'launch_id': settled.launch_id, 'shell': {
+    released = log.append('release', {'launch_id': settled.launch_id, 'shell': {
         **_exact(settled), 'observed_slot': settled.slot, 'observed_seq': settled.seq,
         'state': 'WITNESSED-CLOSED', 'proof': proof,
     }}, expected_seq=settled.seq)
+    if settled.evidence.get('completion', {}).get('kind') != 'merge':
+        _note_local_commits(tree['path'])
+    return released
 
 
 def _completion(c, lane, pr, *, attestation=None, match_ready_pr=False, cutoff_boundary=False):
@@ -382,6 +385,26 @@ def _abandon(c, lane, slot, attestation):
         state.write(c, name, attempt)
     return {**proof, 'ref': lane.ref, 'launch_id': lane.launch_id, 'pad_comment': receipt['comment_id'],
             'outstanding_steering': outstanding, 'attestation': attestation}
+
+
+def _note_local_commits(slot):
+    # Advisory only. Do not fetch, change refs, or make release depend on Git inspection.
+    env = ordinary_git_env()
+
+    def git(*args):
+        return run(['git', '--no-replace-objects', *args], slot, env=env).removesuffix('\n')
+
+    try:
+        if git('rev-parse', '--show-toplevel') != slot:
+            return
+        head = git('rev-parse', '--verify', 'HEAD')
+        count = int(git('rev-list', '--count', head, '--not', '--remotes=origin'))
+        if count:
+            print(f'fleet: note: {count} commit(s) at HEAD {head[:10]} are not on origin as of the last fetch; '
+                  'before the next launch see docs/main/local-commits.md', file=sys.stderr)
+    except (CommandError, OSError, ValueError):
+        # A successfully retired lane must stay successful even without Git evidence.
+        pass
 
 
 def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, error_ended=False,

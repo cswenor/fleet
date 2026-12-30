@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from test_support import requires_clock_boottime
 
-from fleet import cli, commands, lane_completion, lane_reconcile, lane_retirement, lane_threads, lanelog, launcher
+from fleet import cli, commands, config, lane_completion, lane_reconcile, lane_retirement, lane_threads, lanelog, launcher
 from fleet import restart, state
 from fleet.commands import CommandError, run
 
@@ -654,6 +654,62 @@ class LaneRetirementTests(unittest.TestCase):
     def attest_no_pr(self):
         return lane_retirement.retire(self.c, self.slot, 'launch', attest_no_pr=True,
                                       evidence='PR #42 closed without merge.')
+
+    def retire_no_pr_with_checkout(self, *, local_commit, reconcile_exit=False):
+        def git(*args):
+            return run(['git', *args], self.slot).strip()
+
+        git('init', '-q', '-b', 'task')
+        git('config', 'user.name', 'Fixture')
+        git('config', 'user.email', 'fixture@example.invalid')
+        git('commit', '-qm', 'Published base', '--allow-empty')
+        remote = str(Path(self.slot) / 'origin.git')
+        git('clone', '--bare', self.slot, remote)
+        git('remote', 'add', 'origin', remote)
+        git('fetch', 'origin')
+        if reconcile_exit:
+            self.sent = CommandError('lost exit reply')
+        if local_commit:
+            git('commit', '-qm', 'Local investigation', '--allow-empty')
+        head = git('rev-parse', 'HEAD')
+        stdout, stderr = StringIO(), StringIO()
+        with (patch.object(lane_retirement.steering, 'request', return_value={
+                  'run': {'id': 'run_test', 'coordinator_handle': 'main'}}),
+              patch.object(lane_completion, '_require_clock'),
+              patch.object(lane_completion, 'json_run', return_value={
+                  'workspace_id': 'workspace', 'id': 'item', 'fields': {'status': 'done'}}),
+              patch.object(lane_completion, 'gh', side_effect=[
+                  {'id': 9, 'full_name': 'test/project'}, [[]]]),
+              patch.object(config, 'load', return_value=self.c),
+              patch.object(sys, 'argv', ['fleet', 'retire', '--slot', self.slot, '--launch', 'launch',
+                                         '--attest-no-pr', '--evidence', 'Investigation completed']),
+              redirect_stdout(stdout), redirect_stderr(stderr)):
+            self.assertEqual(cli.main(), 2 if reconcile_exit else 0, stderr.getvalue())
+        if reconcile_exit:
+            self.assertIn('exit delivery unknown', stderr.getvalue())
+            self.assertEqual(self.reconcile(6)['phase'], 'SETTLED')
+            stderr = StringIO()
+            with redirect_stderr(stderr):
+                self.assertEqual(self.reconcile(7)['phase'], 'FREE')
+        else:
+            self.assertEqual(json.loads(stdout.getvalue())['phase'], 'FREE')
+        self.assertEqual(self.fold().phase, 'FREE')
+        self.assertEqual(git('rev-parse', 'HEAD'), head)
+        return head, stderr.getvalue()
+
+    def test_attested_no_pr_retirement_notes_local_commit(self):
+        head, note = self.retire_no_pr_with_checkout(local_commit=True)
+        self.assertEqual(note, f'fleet: note: 1 commit(s) at HEAD {head[:10]} are not on origin as of the last fetch; '
+                               'before the next launch see docs/main/local-commits.md\n')
+
+    def test_reconciled_no_pr_retirement_notes_local_commit(self):
+        head, note = self.retire_no_pr_with_checkout(local_commit=True, reconcile_exit=True)
+        self.assertEqual(note, f'fleet: note: 1 commit(s) at HEAD {head[:10]} are not on origin as of the last fetch; '
+                               'before the next launch see docs/main/local-commits.md\n')
+
+    def test_attested_no_pr_retirement_is_quiet_without_local_commits(self):
+        _, note = self.retire_no_pr_with_checkout(local_commit=False)
+        self.assertEqual(note, '')
 
     def test_no_pr_attestation_refuses_unbound_main_and_unsettled_result(self):
         with patch.object(lane_retirement.steering, 'request', return_value={'run': None}) as binding:

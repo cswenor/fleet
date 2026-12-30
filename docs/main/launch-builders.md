@@ -72,8 +72,9 @@ can leave `origin/main` stale and Fleet can create a task branch from it.
 Correct the lane's mapping before launch, when no Fleet command is running.
 These are operator requirements, not launcher checks.
 Different-ref launch fetches origin, refuses detached or unpushed work and
-prepares `task-<n>-<title-slug>` from `refs/remotes/origin/main`. Log-mode
-launch checks origin directly, refusing published names even when not tracked
+prepares `task-<n>-<title-slug>` from `refs/remotes/origin/main`.
+For unpushed work follow [Local commits](local-commits.md).
+Log-mode launch checks origin directly, refusing published names even when not tracked
 locally, checked out, or suffixed. It reuses unpublished branches only at
 live `main`. Skip a merged name with a numeric suffix only if origin has
 no head for it or still advertises the exact merged PR head. Launch from

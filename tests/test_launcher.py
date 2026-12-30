@@ -11,13 +11,14 @@ import stat
 import sys
 import tempfile
 from threading import Event
+from types import SimpleNamespace
 import time
 import unittest
 import subprocess
 from unittest.mock import patch
 from uuid import UUID
 import yaml
-from fleet import cli, config, dispatcher, health, lane_threads, lanelog, launcher, snapshot, state
+from fleet import cli, config, dispatcher, health, lane_reconcile, lane_retirement, lane_threads, lanelog, launcher, snapshot, state
 from fleet import service_env
 from fleet.commands import CommandError
 
@@ -1016,6 +1017,88 @@ class RestartTests(unittest.TestCase):
         git('clone', '--bare', self.slot, remote)
         git('remote', 'add', 'origin', remote)
         return git, journal, remote
+
+    def _launch_with_delayed_journal(self, delay):
+        _, lane_log, _ = self._log_branch_origin()
+        self.c['_path'] = str(Path(self.slot).parent / 'scratch fleet.yml')
+        self.slot_header = None
+        clock = 0.0
+
+        def create(c, *args):
+            reply = type(self)._native_logged_start(self, c, *args)
+            if args[:2] == ('terminal', 'create'):
+                with lane_log.open('rb') as records:
+                    lane = lanelog.fold(records)
+                journal, = Path(lane.request['journal_dir']).glob('*.jsonl')
+                self.slot_header = journal, journal.read_bytes()
+                if delay != 0:
+                    journal.unlink()
+            return reply
+
+        def sleep(seconds):
+            nonlocal clock
+            clock += seconds
+            if delay is not None and clock >= delay:
+                journal, contents = self.slot_header
+                if not journal.exists():
+                    journal.write_bytes(contents)
+
+        fake_time = SimpleNamespace(monotonic=lambda: clock, sleep=sleep, time=time.time, time_ns=time.time_ns)
+        with (patch.object(launcher, 'time', fake_time),
+              patch.object(self, '_native_logged_start', side_effect=create)):
+            code, out, err = self._launch_log_cli()
+
+        return code, out, err, clock
+
+    def test_log_launch_observes_ready_header_without_sleeping(self):
+        code, out, err, clock = self._launch_with_delayed_journal(0)
+        self.assertEqual((code, clock), (0, 0), err)
+        self.assertEqual(json.loads(out)['phase'], 'STARTED')
+
+    def test_log_launch_observes_header_after_twenty_seconds(self):
+        code, out, err, clock = self._launch_with_delayed_journal(26)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)['phase'], 'STARTED')
+        self.assertGreaterEqual(clock, 26)
+        self.assertLess(clock, 27)
+
+    def test_log_launch_without_header_expires_at_sixty_seconds(self):
+        code, _, err, clock = self._launch_with_delayed_journal(None)
+        self.assertEqual(code, 2, err)
+        self.assertIn('accepted but startup unconfirmed: no complete startup journal header', err)
+        self.assertIn('do not retry', err)
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'UNCONFIRMED')
+        self.assertEqual(clock, 60)
+
+    def test_log_launch_prints_a_reconcile_command_that_starts_the_accepted_lane(self):
+        code, _, err, _ = self._launch_with_delayed_journal(None)
+        lane = lanelog.read_snapshot(self.c, self.slot)
+        self.assertEqual(code, 2, err)
+        journal, contents = self.slot_header
+        journal.write_bytes(contents)
+        pane = {'terminal': lane.terminal, 'incarnation_id': lane.incarnation, 'path': self.slot}
+        inventory = {**self.s['inventory'], 'panes': [pane]}
+        terminal = {'handle': lane.terminal, 'incarnationId': lane.incarnation, 'worktreeId': 'tree',
+                    'worktreePath': self.slot, 'tabId': 'tab', 'leafId': 'leaf',
+                    'connected': True, 'writable': True}
+        commands = [line for line in err.splitlines() if line.startswith('fleet --config ')]
+        self.assertEqual(len(commands), 1, err)
+        command, = commands
+        argv = shlex.split(command)
+        self.assertEqual(argv, ['fleet', '--config', self.c['_path'], 'reconcile',
+                                '--slot', self.slot, '--launch', lane.launch_id, '--seq', '5'])
+        out = io.StringIO()
+        with (redirect_stdout(out), patch.object(sys, 'argv', argv),
+              patch.object(config, 'load', return_value=self.c) as load,
+              patch.object(health, 'collect', return_value=inventory),
+              patch.object(lane_retirement, 'orca', return_value={'terminal': terminal}),
+              patch.object(lane_reconcile, '_foreground', return_value={
+                  'pid': 24, 'start': '12', 'boot_id': 'boot', 'tty': '7', 'pgrp': '24'})):
+            self.assertEqual(cli.main(), 0)
+        load.assert_called_once_with(self.c['_path'])
+        self.assertEqual(json.loads(out.getvalue())['phase'], 'STARTED')
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
+        self.assertEqual(self.created, 1)
 
     def test_log_launch_refuses_unowned_published_branch_before_checkout_or_dispatch(self):
         git, journal, _ = self._log_branch_origin()
@@ -3547,8 +3630,10 @@ class BranchPreparationTests(unittest.TestCase):
         self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
         self.git('add', '.')
         self.git('commit', '-m', 'private')
-        with self.assertRaisesRegex(ValueError, 'unpushed'):
+        with self.assertRaises(ValueError) as refusal:
             self.prepare()
+        self.assertEqual(str(refusal.exception),
+                         'launch withheld: current branch has unpushed work; see docs/main/local-commits.md')
         self.assertEqual((self.slot / 'file').read_text(), 'user work')
         self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
 

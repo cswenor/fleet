@@ -703,7 +703,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         published = gh(c, 'pr', 'list', '--repo', c['repo'], '--state', 'merged',
                        '--head', current, '--limit', '1', '--json', 'headRefOid')
         if not published or published[0].get('headRefOid') != head:
-            raise ValueError('launch withheld: current branch has unpushed work')
+            raise ValueError('launch withheld: current branch has unpushed work; see docs/main/local-commits.md')
     slug = re.sub(r'[^a-z0-9]+', '-', item['title'].lower()).strip('-')[:80].rstrip('-')
     base = (f'{ref.lower()}-after-{abandoned["launch_id"]}' if abandoned
             else ref.lower() + ('-' + slug if slug else ''))
@@ -1014,7 +1014,7 @@ def log_may_start(c):
     return result, s.get('github_requests', {})
 
 
-def _observe_startup(fold, slot, session_dir, *, wait_seconds=20):
+def _observe_startup(fold, slot, session_dir, *, wait_seconds=60):
     # Stock OMP can emit a session timestamp before its journal reaches disk.
     deadline = time.monotonic() + wait_seconds
     while True:
@@ -1094,8 +1094,11 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
     kind, evidence = _observe_startup(accepted, path, session_dir)
     observed = log.append(kind, evidence, expected_seq=accepted.seq)
     if observed.phase != 'STARTED':
+        config_path = c.get('_path') or str(Path(c['root']) / 'fleet.yml')
+        reconcile = shlex.join(['fleet', '--config', config_path, 'reconcile', '--slot', path,
+                                '--launch', nonce, '--seq', str(observed.seq)])
         raise ValueError(f'launch {nonce} accepted but startup unconfirmed: {observed.reason}; '
-                         'inspect the lane log; do not retry')
+                         f'do not retry. Check the accepted launch from Main:\n{reconcile}')
     return observed
 
 
