@@ -897,6 +897,64 @@ class LaneSupervisorTests(unittest.TestCase):
             self.assertEqual([m['--type'] for m in messages], ['status', 'question', 'status'])
         self.assertEqual(log.read_bytes(), committed)
 
+    def test_started_with_moving_output_resets_inventory_outage_grace(self):
+        self.c['builder']['slots'] = [self.a]
+        lane = self.stall_lane(recorded=False)
+        now = lane.last_event_at + 100
+        pane = self.terminals[0]
+        pane['lastOutputAt'] = int(now * 1000)
+
+        def tick(seconds=0):
+            nonlocal now
+            now += seconds
+            self.assertEqual(self.serve_stalls(), [])
+            return state.read(self.c, 'snapshot')['lane_log']['lanes'][0]
+
+        def send(_, verb, *argv, before_submit, **_kwargs):
+            self.assertEqual(verb, 'send')
+            before_submit()
+            return {'message': {'id': 'msg_ok'}}
+
+        with patch.object(mailbox, 'request', side_effect=send) as native, \
+                patch.object(stall_notices.time, 'time', side_effect=lambda: now):
+            self.inventory_omitted = ['missing-host']
+            row = tick()
+            self.assertEqual((row['phase'], row['reason']), ('UNAVAILABLE', 'Orca inventory unavailable'))
+            native.assert_not_called()
+
+            self.inventory_omitted = []
+            self.on_screen_read = lambda: pane.update(lastOutputAt=pane['lastOutputAt'] + 1)
+            self.assertEqual(tick(1)['phase'], 'STARTED')
+
+            self.inventory_omitted = ['missing-host']
+            self.assertEqual(tick(7200)['phase'], 'UNAVAILABLE')
+            native.assert_not_called()
+            tick(899)
+            native.assert_not_called()
+            tick(1)
+            native.assert_called_once()
+            argv = native.call_args.args[2:]
+            notice = dict(zip(argv[::2], argv[1::2]))
+            self.assertEqual((notice['--type'], notice['--to']), ('status', 'run:run-scratch'))
+            self.assertIn('Reason: Orca inventory unavailable', notice['--body'])
+
+    def test_started_shell_loss_survives_moving_output(self):
+        lane = self.stall_lane(recorded=False)
+        pane = self.terminals[0]
+        since = lane.last_event_at + 100
+        pane['lastOutputAt'] = int(since * 1000)
+        self.screens['pane'] = ['bash-5.3$']
+        with patch.object(stall_notices.time, 'time', return_value=since) as clock:
+            self.assertEqual(self.serve_stalls(), [])
+            self.screens['pane'] = [' π > ◑ Sol >', '╰─', ' ']
+            self.on_screen_read = lambda: pane.update(lastOutputAt=pane['lastOutputAt'] + 1)
+            clock.return_value += 1
+            self.assertEqual(self.serve_stalls(), [])
+
+        episode = state.read(self.c, 'unavailable-notifications')[self.a]
+        self.assertEqual(episode['reason'], 'journaled OMP session no longer at the pane (shell prompt)')
+        self.assertEqual(episode['since'], since)
+
     def test_started_session_loss_and_changed_reason_get_distinct_grace_periods(self):
         journal = Path(self.a) / 'startup_S.jsonl'
         journal.touch()
