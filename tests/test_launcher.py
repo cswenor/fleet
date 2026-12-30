@@ -1186,8 +1186,7 @@ class RestartTests(unittest.TestCase):
             self.assertEqual(journal.read_bytes(), seed)
             self.assertEqual((self.sent, self.created), ([], 0))
 
-        assert_refused('current branch has unpushed work; push a backup, then launch again:\n'
-                       f'git -C {self.slot} push origin {wip}:refs/heads/backup/{branch}-{wip[:10]}')
+        assert_refused('is not at live origin main')
         git('switch', 'main')
         assert_refused('is not at live origin main')
         self.assertEqual(git('rev-parse', branch), wip)
@@ -2608,36 +2607,6 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('add', '.')
         self.git('commit', '-m', 'change')
 
-    def recover_local_task_commit(self):
-        self.c['lane_log'] = 'log'
-        self.enterContext(patch.object(launcher, '_check_launch_origin'))  # Local bare origin.
-        self.git('switch', '-c', 'task-123-fix-branch')
-        self.commit()
-        head = self.git('rev-parse', 'HEAD').strip()
-        with self.assertRaises(ValueError) as refusal:
-            launcher._prepare_branch(self.c, 'TASK-456', {'title': 'Next'}, str(self.slot))
-        self.assertEqual(str(refusal.exception),
-                         'launch withheld: current branch has unpushed work; push a backup, then launch again:\n'
-                         f'git -C {self.slot} push origin {head}:refs/heads/backup/task-123-fix-branch-{head[:10]}')
-        command = str(refusal.exception).splitlines()[1]
-        subprocess.run(shlex.split(command), check=True, capture_output=True)
-        return head
-
-    def test_backup_push_unblocks_another_task_and_later_a_fresh_same_task(self):
-        head = self.recover_local_task_commit()
-        branch, _, _, _ = launcher._prepare_branch(self.c, 'TASK-456', {'title': 'Next'}, str(self.slot))
-        self.assertEqual(branch, 'task-456-next')
-        self.assertEqual(self.prepare(), 'task-123-fix-branch-2')
-        self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
-        self.assertEqual(self.git('rev-parse', 'task-123-fix-branch').strip(), head)
-        self.assertEqual(self.git('ls-remote', '--heads', 'origin', 'refs/heads/task-123-fix-branch'), '')
-
-    def test_backup_push_allows_fresh_same_task_from_the_old_checkout(self):
-        head = self.recover_local_task_commit()
-        self.assertEqual(self.prepare(), 'task-123-fix-branch-2')
-        self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
-        self.assertEqual(self.git('rev-parse', 'task-123-fix-branch').strip(), head)
-
     def test_untracked_file_survives_preflight_and_switch(self):
         user = self.slot / 'user notes'
         user.write_bytes(b'private\x00bytes')
@@ -3661,8 +3630,10 @@ class BranchPreparationTests(unittest.TestCase):
         self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
         self.git('add', '.')
         self.git('commit', '-m', 'private')
-        with self.assertRaisesRegex(ValueError, 'unpushed'):
+        with self.assertRaises(ValueError) as refusal:
             self.prepare()
+        self.assertEqual(str(refusal.exception),
+                         'launch withheld: current branch has unpushed work; see docs/main/local-commits.md')
         self.assertEqual((self.slot / 'file').read_text(), 'user work')
         self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
 

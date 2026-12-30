@@ -59,30 +59,27 @@ overrides. No-switch recovery allows `core.worktree` only when it resolves to
 the configured lane; ordinary checkout requires it unset. See
 [checkout refusal and recovery](../ROADMAP.md#task-503-checkout-guard).
 Git transport environment allowlist: `GIT_SSH_COMMAND`, `GIT_SSH`, `GIT_SSH_VARIANT`, `GIT_ASKPASS`, `SSH_ASKPASS`, `GIT_TERMINAL_PROMPT`.
-Use a full, nonsparse clone. Ordinary log-mode launch requires one effective
-`origin` push URL and a fetch URL naming the configured GitHub.com repository
-(`https://github.com/` or `git@github.com:`). Do not set `remotes.origin`:
-Git can fetch that group instead of the remote.
-Before a different-ref launch, check `git config --get-all remote.origin.fetch`.
-Map `refs/heads/main` to `refs/remotes/origin/main` without excluding `main`;
-the default `+refs/heads/*:refs/remotes/origin/*` works. Otherwise a successful
-fetch can leave `origin/main` stale. Correct the mapping before launch, with
-no Fleet command running. Fleet does not enforce the refspec requirements.
+Use a full, nonsparse Git clone for each lane. Ordinary log-mode launch
+requires the effective `origin` fetch URL and exactly one `origin` push URL
+to name the configured GitHub.com repository, using `https://github.com/`
+or `git@github.com:`. Do not define a fetch group named `origin` (`remotes.origin`):
+Git can select that group instead of the remote when Fleet fetches.
+Before ordinary different-ref preparation, check `git config --get-all remote.origin.fetch`.
+The refspecs must map `refs/heads/main` to `refs/remotes/origin/main`, with no
+negative refspec excluding `main`. The default clone mapping
+`+refs/heads/*:refs/remotes/origin/*` covers it. Otherwise a successful fetch
+can leave `origin/main` stale and Fleet can create a task branch from it.
+Correct the lane's mapping before launch, when no Fleet command is running.
+These are operator requirements, not launcher checks.
 Different-ref launch fetches origin, refuses detached or unpushed work and
-prepares `task-<n>-<title-slug>` from `refs/remotes/origin/main`. Log-mode
-launch checks origin directly, refusing published names even when not tracked
+prepares `task-<n>-<title-slug>` from `refs/remotes/origin/main`.
+For unpushed work follow [Local commits](local-commits.md).
+Log-mode launch checks origin directly, refusing published names even when not tracked
 locally, checked out, or suffixed. It reuses unpublished branches only at
 live `main`. Skip a merged name with a numeric suffix only if origin has
 no head for it or still advertises the exact merged PR head. Launch from
 a checked-out merged task branch refuses. Main reconciles the branch and
 any PR; creating a local tracking branch is not recovery.
-
-If launch refuses unpushed work or retirement notes local commits, check for
-workflows that run on every push. Run the printed
-`git -C SLOT push origin SHA:refs/heads/backup/BRANCH-SHA10`, then launch again.
-Keep the backup off the task branch name. If no command is shown, verify the
-lane's origin before backing up.
-
 Ownership refusal precedes Fleet's checkout, branch creation and reservation.
 `before_launch` still runs before branch preparation; fetch may refresh tracking
 refs. No stash/reset/clean. The prompt and receipt name the prepared branch.

@@ -384,19 +384,6 @@ def _ordinary_origin_heads(origin_git, branch):
     return heads[main], heads.get(candidate)
 
 
-def _backup_ref(branch, head):
-    return f'refs/heads/backup/{branch}-{head[:10]}'
-
-
-def _backup_guidance(slot, branch, head):
-    push = shlex.join(['git', '-C', slot, 'push', 'origin', f'{head}:{_backup_ref(branch, head)}'])
-    return f'push a backup, then launch again:\n{push}'
-
-
-def _unpushed_work(slot, branch, head):
-    return ValueError('launch withheld: current branch has unpushed work; ' + _backup_guidance(slot, branch, head))
-
-
 def _require_unused_task_tip(branch, commit, main):
     if commit != main:
         raise ValueError(f'launch withheld: existing task branch {branch} is not at live origin main; '
@@ -604,11 +591,6 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         return gh(c, 'pr', 'list', '--repo', c['repo'], '--state', 'merged',
                   '--head', branch, '--limit', '1', '--json', 'number,headRefOid' if logged else 'number')
 
-    def has_origin_backup(branch, head):
-        refname = _backup_ref(branch, head)
-        return origin_git('ls-remote', '--refs', '--heads', 'origin', refname,
-                          require_silent_stderr=True).removesuffix('\n') == f'{head}\t{refname}'
-
     def check_origin_heads(branch, merged):
         main, published = _ordinary_origin_heads(origin_git, branch)
         if published is not None and (not merged or merged[0].get('headRefOid') != published):
@@ -680,7 +662,6 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     if resume_branch is not None and current != resume_branch:
         raise ValueError(f'launch withheld: PARK resume requires checked-out branch {resume_branch}; '
                          f'found {current}. Switch the lane back to {resume_branch} and retry')
-    backed_up_head = None
     if abandoned is None and (
             resume_branch is not None or same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower())):
         _check_branch_git_context(slot, env, switching=False)
@@ -699,22 +680,14 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
             if merged:
                 raise ValueError(f'launch withheld: task branch {current} was already merged; '
                                  'use a fresh branch or recorded continuation')
-            head = git('rev-parse', 'HEAD').strip()
-            if head != origin_main:
-                if not has_origin_backup(current, head):
-                    origin_git('fetch', '--prune', 'origin')
-                    if git('rev-list', head, '--not', '--remotes=origin').strip():
-                        raise _unpushed_work(slot, current, head)
-                    _require_unused_task_tip(current, head, origin_main)
-                backed_up_head = head
-        if backed_up_head is None:
-            if dry_run and c.get('builder', {}).get('rules_file'):
-                if keep_uncommitted:
-                    if not (Path(slot) / c['builder']['rules_file']).is_file():
-                        raise ValueError('configured project rules_file is absent in preserved worktree')
-                else:
-                    _rules_after_checkout(c, slot, 'HEAD', env=env)
-            return current, None if dry_run else _untracked(slot, env=env), None, origin_main
+            _require_unused_task_tip(current, git('rev-parse', 'HEAD').strip(), origin_main)
+        if dry_run and c.get('builder', {}).get('rules_file'):
+            if keep_uncommitted:
+                if not (Path(slot) / c['builder']['rules_file']).is_file():
+                    raise ValueError('configured project rules_file is absent in preserved worktree')
+            else:
+                _rules_after_checkout(c, slot, 'HEAD', env=env)
+        return current, None if dry_run else _untracked(slot, env=env), None, origin_main
     _check_branch_git_context(slot, env, switching=True)
     disk = os.fsencode(slot)
     head_tree = git('ls-tree', '-r', '-t', '-z', '--full-tree', 'HEAD', text=False)
@@ -724,14 +697,13 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         _check_launch_origin(c, slot, purpose='ordinary launch', env=env)
     origin_git('fetch', '--prune', 'origin')
     # Untracked user files are allowed, unless the target checkout would overwrite them.
-    if backed_up_head is None and git('rev-list', 'HEAD', '--not', '--remotes=origin').strip():
+    if git('rev-list', 'HEAD', '--not', '--remotes=origin').strip():
         # Squash/rebase publication may outlive the deleted origin task ref.
         head = git('rev-parse', 'HEAD').strip()
         published = gh(c, 'pr', 'list', '--repo', c['repo'], '--state', 'merged',
                        '--head', current, '--limit', '1', '--json', 'headRefOid')
-        if ((not published or published[0].get('headRefOid') != head)
-                and not (logged and has_origin_backup(current, head))):
-            raise _unpushed_work(slot, current, head)
+        if not published or published[0].get('headRefOid') != head:
+            raise ValueError('launch withheld: current branch has unpushed work; see docs/main/local-commits.md')
     slug = re.sub(r'[^a-z0-9]+', '-', item['title'].lower()).strip('-')[:80].rstrip('-')
     base = (f'{ref.lower()}-after-{abandoned["launch_id"]}' if abandoned
             else ref.lower() + ('-' + slug if slug else ''))
@@ -783,13 +755,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
             suffix += 1
             branch = f'{base}-{suffix}'
             continue
-        if logged and (local_exists or abandoned is not None) and commit != origin_main:
-            # Leave backed-up work on its original local branch; never adopt it as a new task.
-            if local_exists and ((branch == current and commit == backed_up_head)
-                                 or has_origin_backup(branch, commit)):
-                suffix += 1
-                branch = f'{base}-{suffix}'
-                continue
+        if logged and (local_exists or abandoned is not None):
             _require_unused_task_tip(branch, commit, origin_main)
         target_tree = git('ls-tree', '-r', '-t', '-z', '--full-tree', commit, text=False)
         _check_occupied_gitlinks(disk, target_tree)

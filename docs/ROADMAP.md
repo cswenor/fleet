@@ -141,8 +141,8 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
-**TASK-714:** [Launch and retirement recovery](main/launch-builders.md#brief-and-launch-builders)
-prints a backup push for local commits without publishing the task branch.
+**TASK-714:** Retirement notes local commits and ordinary launch refusals link to
+[Local commits](main/local-commits.md). Launch branch checks are unchanged.
 An accepted launch waits up to 60 seconds for its startup journal and prints
 the exact reconciliation command if startup is still unconfirmed.
 

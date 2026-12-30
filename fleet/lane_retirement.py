@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 from . import health, lane_threads, lanelog, legacy_pad, state, steering, threads
 from .commands import CommandError, gh, json_run, orca, ordinary_git_env, run
 from .lane_completion import _NO_PR, select_attested_merge, select_attested_no_pr, select_merge
-from .launcher import _backup_guidance, _check_launch_origin, _exact_tree
+from .launcher import _exact_tree
 from .restart import _idle, _process_exited
 
 
@@ -109,7 +109,7 @@ def _release(c, log, settled, tree, *, previous=None):
         'state': 'WITNESSED-CLOSED', 'proof': proof,
     }}, expected_seq=settled.seq)
     if settled.evidence.get('completion', {}).get('kind') != 'merge':
-        _note_local_commits(c, tree['path'], settled.request.get('branch'))
+        _note_local_commits(tree['path'])
     return released
 
 
@@ -387,7 +387,7 @@ def _abandon(c, lane, slot, attestation):
             'outstanding_steering': outstanding, 'attestation': attestation}
 
 
-def _note_local_commits(c, slot, launch_branch):
+def _note_local_commits(slot):
     # Advisory only. Do not fetch, change refs, or make release depend on Git inspection.
     env = ordinary_git_env()
 
@@ -397,22 +397,11 @@ def _note_local_commits(c, slot, launch_branch):
     try:
         if git('rev-parse', '--show-toplevel') != slot:
             return
-        git('remote', 'get-url', 'origin')
         head = git('rev-parse', '--verify', 'HEAD')
         count = int(git('rev-list', '--count', head, '--not', '--remotes=origin'))
         if count:
-            branch = git('branch', '--show-current') or launch_branch
-            guidance = 'verify the lane origin before backing up.'
-            if branch:
-                try:
-                    _check_launch_origin(c, slot, purpose='retirement backup', env=env)
-                except (CommandError, OSError, ValueError):
-                    pass
-                else:
-                    guidance = _backup_guidance(slot, branch, head)
-            commits = 'commit' if count == 1 else 'commits'
-            print(f'fleet: note: {count} {commits} not in origin tracking refs at HEAD {head}; {guidance}',
-                  file=sys.stderr)
+            print(f'fleet: note: {count} commit(s) at HEAD {head[:10]} are not on origin as of the last fetch; '
+                  'before the next launch see docs/main/local-commits.md', file=sys.stderr)
     except (CommandError, OSError, ValueError):
         # A successfully retired lane must stay successful even without Git evidence.
         pass
