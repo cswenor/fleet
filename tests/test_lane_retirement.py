@@ -37,6 +37,7 @@ class LaneRetirementTests(unittest.TestCase):
         self.terminal = {'handle': 'pane', 'incarnationId': 'inc', 'worktreeId': 'worktree',
                          'worktreePath': self.slot, 'tabId': 'tab', 'leafId': 'leaf',
                          'connected': True, 'writable': True}
+        self.exited_terminal = {}
         self.sent = {'send': {'handle': 'pane', 'accepted': True,
                               'prompt': {'processIncarnation': 'inc'}}}
         self.witness = {'wait': {'handle': 'pane', 'condition': 'exit', 'satisfied': True,
@@ -111,7 +112,7 @@ class LaneRetirementTests(unittest.TestCase):
                     self.show_after_exit = True
                     self.assertEqual(self.fold().evidence['disposition'], 'EXITED')
                 if phase == 'SETTLED' or (phase == 'RETIRING' and not self.inventory['panes']):
-                    return {'terminal': self.terminal | {'connected': False, 'writable': False}}
+                    return {'terminal': self.terminal | {'connected': False, 'writable': False} | self.exited_terminal}
                 return {'terminal': self.terminal}
             case 'send':
                 self.actions.append(args[4:])
@@ -148,6 +149,65 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertFalse((Path(self.slot) / 'retirements.json').exists())
         with self.assertRaisesRegex(ValueError, 'completed PARK retirement'):
             launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_parked=True)
+
+    def retirement_cli(self, command, *args, error=None):
+        out, err = StringIO(), StringIO()
+        argv = ['fleet', command, '--slot', self.slot, '--launch', 'launch', *args]
+        with (patch('fleet.config.load', return_value=self.c), patch.object(sys, 'argv', argv),
+              redirect_stdout(out), redirect_stderr(err)):
+            result = cli.main()
+        if error is not None:
+            self.assertEqual(result, 2, out.getvalue())
+            self.assertIn(error, err.getvalue())
+            return None
+        self.assertEqual(result, 0, err.getvalue())
+        return json.loads(out.getvalue())
+
+    def detach_exited_terminal(self):
+        self.exited_terminal.update(orphaned=True, tabId='pty:worktree@@builder',
+                                    leafId='pty:worktree@@builder')
+
+    def test_retire_cli_releases_detached_exited_pane(self):
+        self.detach_exited_terminal()
+        result = self.retirement_cli('retire', '--pr', '42')
+        self.assertEqual((result['phase'], self.fold().phase), ('FREE', 'FREE'))
+        self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
+
+    def leave_settled(self):
+        with patch.object(lane_retirement.health, 'collect', return_value=self.inventory):
+            self.retirement_cli('retire', '--pr', '42', error='slot vacancy unconfirmed')
+        self.assertEqual(self.fold().phase, 'SETTLED')
+
+    def test_reconcile_cli_releases_detached_exited_pane(self):
+        self.leave_settled()
+        self.detach_exited_terminal()
+        result = self.retirement_cli('reconcile', '--seq', '7')
+        self.assertEqual((result['phase'], self.fold().phase), ('FREE', 'FREE'))
+        self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
+
+    def test_reconcile_cli_refuses_detached_pane_without_identity_or_vacancy(self):
+        occupied = self.inventory
+        self.leave_settled()
+        self.detach_exited_terminal()
+        for changed in ({'incarnationId': 'other'}, {'worktreeId': 'other'}, {'worktreePath': '/other'},
+                        {'connected': True}, {'writable': True}, {'tabId': None}, {'leafId': None}):
+            with self.subTest(changed=changed), patch.dict(self.exited_terminal, changed):
+                self.retirement_cli('reconcile', '--seq', '7', error='pane disconnected, changed or unknown')
+                self.assertEqual(self.fold().phase, 'SETTLED')
+        with patch.object(lane_retirement.health, 'collect', return_value=occupied):
+            self.retirement_cli('reconcile', '--seq', '7', error='slot vacancy unconfirmed')
+        self.assertEqual(self.fold().phase, 'SETTLED')
+        self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
+
+    def test_retire_cli_refuses_attached_exited_pane_with_changed_tab(self):
+        self.exited_terminal.update(orphaned=False, tabId='other')
+        self.retirement_cli('retire', '--pr', '42', error='exact exited pane or slot vacancy unconfirmed')
+        self.assertEqual(self.fold().phase, 'SETTLED')
+
+    def test_retire_cli_refuses_orphaned_live_pane_before_exit(self):
+        self.terminal['orphaned'] = True
+        self.retirement_cli('retire', '--pr', '42', error='pane disconnected, changed or unknown')
+        self.assertEqual((self.fold().phase, self.actions), ('STARTED', []))
 
     def test_retire_ignores_recorded_readiness_for_a_different_ref(self):
         name, attempt = lane_threads._read_attempt(self.c, self.fold())

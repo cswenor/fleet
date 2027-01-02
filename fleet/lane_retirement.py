@@ -17,7 +17,7 @@ def _terminal(c, lane, tree, *, active):
     if (row.get('handle') != lane.terminal or row.get('incarnationId') != lane.incarnation
             or row.get('worktreeId') != tree['id'] or row.get('worktreePath') != tree['path']
             or row.get('connected') is not active or row.get('writable') is not active
-            or row.get('orphaned') or not row.get('tabId') or not row.get('leafId')):
+            or (active and row.get('orphaned')) or not row.get('tabId') or not row.get('leafId')):
         raise ValueError('exact retirement pane disconnected, changed or unknown')
     return row
 
@@ -98,7 +98,9 @@ def _release(c, log, settled, tree, *, previous=None):
     pane_close = exit_proof.get('source') == _CLOSE_SOURCE
     closed = None if pane_close else _terminal(c, settled, tree, active=False)
     fresh = health.collect(c)
-    if ((previous is not None and closed is not None and (closed['tabId'], closed['leafId']) != previous)
+    # Orca detaches exited panes and replaces their tab and leaf IDs.
+    if ((previous is not None and closed is not None and not closed.get('orphaned')
+         and (closed['tabId'], closed['leafId']) != previous)
             or _exact_tree(fresh, tree['path'])['id'] != tree['id']
             or any(pane['path'] == tree['path'] for pane in fresh['panes'])):
         raise ValueError('exact exited pane or slot vacancy unconfirmed; reconcile required')
