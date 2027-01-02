@@ -724,6 +724,7 @@ class LaneThreadTests(unittest.TestCase):
         return json.loads(stdout.getvalue())
 
     def resumed_builder(self):
+        self.enterContext(patch.object(sys, 'platform', 'linux'))
         pane = self.pane | {'handle': 'resumed', 'incarnationId': 'new-inc'}
         self.thread_orca.return_value = {'terminal': pane}
         proc_root = Path(self.slot, 'proc')
@@ -766,7 +767,7 @@ class LaneThreadTests(unittest.TestCase):
         with patch.dict(os.environ, ORCA_TERMINAL_HANDLE='main'):
             return self.invoke_cli('reattach', '--slot', self.slot, '--launch', launch, error=error)
 
-    def reply_to(self, question):
+    def reply_to(self, question, *, error=None):
         reply = {'id': 'msg_answer', 'thread_id': question['thread_id'], 'body': 'Proceed',
                  'from_handle': 'main', 'to_handle': os.environ['ORCA_TERMINAL_HANDLE'], 'type': 'status',
                  'run_id': 'run_test', 'subject': 'Re: ' + question['subject']}
@@ -777,9 +778,12 @@ class LaneThreadTests(unittest.TestCase):
 
         self.native.side_effect = inbox
         try:
-            self.assertEqual(self.invoke_cli('thread', 'wait', 'TASK-1', '--timeout', '1')['reply'], reply)
+            result = self.invoke_cli('thread', 'wait', 'TASK-1', '--timeout', '1', error=error)
+            if error is None:
+                self.assertEqual(result['reply'], reply)
         finally:
             self.native.side_effect = self.send
+        return reply
 
     def test_reattach_allows_resumed_cli_question_reply_result_and_retirement(self):
         self.invoke_cli('thread', 'open', 'TASK-1', '--slot', self.slot)
@@ -825,6 +829,28 @@ class LaneThreadTests(unittest.TestCase):
             self.assertEqual(self.invoke_cli('thread', 'result', 'TASK-1', '--body', 'Done'), attempt)
             self.assertEqual(self.invoke_cli('thread', 'ready', 'TASK-2', '--pr', '42'), ready)
         self.assertEqual(len(self.delivered), 3)
+
+    def test_reattach_keeps_cached_reply_when_pad_recording_was_interrupted(self):
+        self.thread('open')
+        question = self.invoke_cli('thread', 'question', 'TASK-1', '--body', 'Scope?')
+        self.pad.side_effect = OSError('Pad unavailable after native reply')
+        reply = self.reply_to(question, error='Pad unavailable after native reply')
+        original = self.receipt()['question']
+        self.assertEqual(original['reply'], reply)
+        self.assertFalse(original.get('reply_recorded'))
+        self.pad.side_effect = None
+
+        pane, _ = self.resumed_builder()
+        self.reattach_fixture(pane)
+        self.assertIsNone(self.reattach()['set_aside_question'])
+        self.assertEqual(self.receipt()['question'], original)
+        self.native.side_effect = lambda *a, **kw: {'messages': [], 'count': 0}
+        with (patch.dict(os.environ, ORCA_TERMINAL_HANDLE='resumed'),
+              patch.object(lane_threads, 'json_run', return_value=[])):
+            result = self.invoke_cli('thread', 'wait', 'TASK-1', '--timeout', '1')
+        self.assertEqual(result['reply'], reply)
+        self.assertTrue(self.receipt()['question']['reply_recorded'])
+        self.assertEqual(len(self.delivered), 1)
 
     def test_reattach_retries_only_the_unfinished_receipt_after_event(self):
         self.thread('open')

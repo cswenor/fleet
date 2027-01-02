@@ -63,7 +63,8 @@ def _carry_attempt(c, name, before, after, *, retry):
     if any(receipt.get('status') == 'sending' for receipt in receipts):
         raise ValueError('Thread has an unresolved sending receipt; reconcile it before reattaching.')
     message_id = None
-    if question := lane_threads._pending_decision(attempt):
+    question = lane_threads._pending_decision(attempt)
+    if question and question.get('reply') is None:
         message_id = question.get('message_id')
         if question.get('status') != 'sent' or not isinstance(message_id, str) or not message_id:
             raise ValueError('Open question lacks a confirmed native message ID.')
