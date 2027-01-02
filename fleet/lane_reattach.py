@@ -86,6 +86,10 @@ def reattach(c, slot, launch_id):
         if (not lane.imported or not launch_id or lane.launch_id != launch_id or lane.phase != 'STARTED'
                 or lane.request.get('pty_process') != 'exec-omp' or not lane.request.get('worktree')):
             raise ValueError('Reattach requires the exact STARTED imported exec-OMP launch.')
+        if lane.request.get('run') != c['coordinator']['run']:
+            raise ValueError('Configured coordinator Run differs from the Run recorded at launch.')
+        if lane.request.get('pad_workspace') != c['pad_workspace']:
+            raise ValueError('Configured Pad workspace differs from the workspace recorded at launch.')
         gone = _old_terminal(c, lane.terminal)
         retry = gone is None and lane.last_event == 'reattached'
         if gone is None and not retry:

@@ -939,6 +939,38 @@ class LaneThreadTests(unittest.TestCase):
                 state.write(self.c, name, attempt | {key: value})
                 refuse('PARK has already begun' if key == 'park' else 'unresolved sending receipt')
 
+    def test_reattach_refuses_a_different_bound_run_without_writing(self):
+        self.thread('open')
+        pane, _ = self.resumed_builder()
+        self.reattach_fixture(pane)
+
+        def refuse():
+            before = self.reattach_bytes()
+            with (patch.dict(self.c['coordinator'], run='new_run'),
+                  patch('fleet.steering.request', return_value={
+                      'run': {'id': 'new_run', 'coordinator_handle': 'main'}})):
+                self.reattach(error='Configured coordinator Run differs from the Run recorded at launch.')
+            self.assertEqual(self.reattach_bytes(), before)
+
+        refuse()
+        self.reattach()
+        refuse()
+
+    def test_reattach_refuses_a_different_pad_workspace_without_writing(self):
+        self.thread('open')
+        pane, _ = self.resumed_builder()
+        self.reattach_fixture(pane)
+
+        def refuse():
+            before = self.reattach_bytes()
+            with patch.dict(self.c, pad_workspace='another-workspace'):
+                self.reattach(error='Configured Pad workspace differs from the workspace recorded at launch.')
+            self.assertEqual(self.reattach_bytes(), before)
+
+        refuse()
+        self.reattach()
+        refuse()
+
     def test_reattach_does_not_create_a_missing_thread_file(self):
         pane, _ = self.resumed_builder()
         self.reattach_fixture(pane)
