@@ -12,8 +12,11 @@ import time
 import unittest
 from unittest.mock import DEFAULT, call, patch
 
-from fleet import cli, commands, lane_completion, lane_retirement, lane_threads, lanelog, launcher, mailbox, state
+from fleet import cli, commands, lane_completion, lane_retirement, lane_threads, lanelog, launcher, mailbox, restart, state
 from fleet.commands import CommandError, run
+
+
+foreground = restart._foreground
 
 
 class LaneThreadTests(unittest.TestCase):
@@ -31,7 +34,7 @@ class LaneThreadTests(unittest.TestCase):
         for name in ('threads-TASK-1', 'launches', 'needs-next'):
             (tmp / 'state' / (name + '.json')).write_text('legacy')
         self.enterContext(patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'pane'}))
-        self.enterContext(patch.object(lane_threads, 'orca', return_value={'terminal': self.pane}))
+        self.thread_orca = self.enterContext(patch.object(lane_threads, 'orca', return_value={'terminal': self.pane}))
         self.bind = self.enterContext(patch.object(lane_threads.threads, 'request', return_value={'run': None}))
         self.lease = self.enterContext(patch.object(commands, 'json_run',
                                                   return_value={'held': ['uuid'], 'unknown': []}))
@@ -63,7 +66,8 @@ class LaneThreadTests(unittest.TestCase):
             }}, expected_seq=0)
             log.append('reserve', {'launch_id': launch_id, 'ref': ref, 'session_id': session_id,
                        'request': {'worktree': tree, 'branch': ref.lower(), 'journal_dir': slot,
-                                   'argv': ['/bin/omp', '--session-id', session_id], 'pty_process': 'exec-omp',
+                                   'argv': ['/bin/omp', '--session-dir', slot, '--session-id', session_id],
+                                   'pty_process': 'exec-omp',
                                    'authority': {'executable': '/bin/omp', 'file_identity': [1, 2, 3, 4]},
                                    'run': 'run_test', 'pad_workspace': 'scratch',
                                    'pad_workspace_id': 'workspace', 'pad_item_id': 'item',
@@ -719,6 +723,204 @@ class LaneThreadTests(unittest.TestCase):
             self.assertEqual(stderr.getvalue(), expected_stderr)
         return json.loads(stdout.getvalue())
 
+    def resumed_builder(self):
+        pane = self.pane | {'handle': 'resumed', 'incarnationId': 'new-inc'}
+        self.thread_orca.return_value = {'terminal': pane}
+        proc_root = Path(self.slot, 'proc')
+        (proc_root / 'sys/kernel/random').mkdir(parents=True)
+        (proc_root / 'sys/kernel/random/boot_id').write_text('scratch-boot\n')
+        proc = proc_root / '101'
+        proc.mkdir()
+        (Path(self.slot) / 'omp').write_text('updated executable')
+        (proc / 'exe').symlink_to(Path(self.slot) / 'omp')
+        (proc / 'cwd').symlink_to(self.slot, target_is_directory=True)
+        args = ['/bin/omp', '--session-dir', self.slot, '--resume', str(Path(self.slot, 'scratch_uuid.jsonl')),
+                '@continue']
+        (proc / 'cmdline').write_bytes(b'\0'.join(os.fsencode(arg) for arg in args) + b'\0')
+        (proc / 'environ').write_bytes(b'ORCA_TERMINAL_HANDLE=resumed\0')
+        (proc / 'stat').write_text('101 (omp) S 1 101 101 7 101' + ' 0' * 13 + ' 123\n')
+        self.enterContext(patch.object(restart, 'PROC', proc_root))
+        self.foreground.side_effect = foreground
+        return pane, proc
+
+    def reattach_fixture(self, pane):
+        from fleet import lane_reattach
+
+        panes = [{'terminal': pane['handle'], 'incarnation_id': pane['incarnationId'], 'path': self.slot}]
+        inventory = {'worktrees': [{'id': 'tree', 'path': self.slot}], 'panes': panes}
+        self.enterContext(patch.object(lane_reattach.health, 'collect', return_value=inventory))
+
+        def show(_, *args):
+            self.assertEqual(args[:3], ('terminal', 'show', '--terminal'))
+            if args[3] == 'pane':
+                raise CommandError('terminal_handle_stale', code='terminal_handle_stale')
+            self.assertEqual(args[3], 'resumed')
+            return {'terminal': pane}
+
+        old = self.enterContext(patch.object(lane_reattach, 'orca', side_effect=show))
+        self.enterContext(patch.object(lane_reattach.steering, 'request', return_value={
+            'run': {'id': 'run_test', 'coordinator_handle': 'main'}}))
+        return inventory, old
+
+    def reattach(self, launch='launch', *, error=None):
+        with patch.dict(os.environ, ORCA_TERMINAL_HANDLE='main'):
+            return self.invoke_cli('reattach', '--slot', self.slot, '--launch', launch, error=error)
+
+    def reply_to(self, question):
+        reply = {'id': 'msg_answer', 'thread_id': question['thread_id'], 'body': 'Proceed',
+                 'from_handle': 'main', 'to_handle': os.environ['ORCA_TERMINAL_HANDLE'], 'type': 'status',
+                 'run_id': 'run_test', 'subject': 'Re: ' + question['subject']}
+
+        def inbox(_, command, *args, **kwargs):
+            self.assertEqual((command, args), ('inbox', ('--terminal', reply['to_handle'], '--limit', '1000')))
+            return {'messages': [reply], 'count': 1}
+
+        self.native.side_effect = inbox
+        try:
+            self.assertEqual(self.invoke_cli('thread', 'wait', 'TASK-1', '--timeout', '1')['reply'], reply)
+        finally:
+            self.native.side_effect = self.send
+
+    def test_reattach_allows_resumed_cli_question_reply_result_and_retirement(self):
+        self.invoke_cli('thread', 'open', 'TASK-1', '--slot', self.slot)
+        first = self.invoke_cli('thread', 'question', 'TASK-1', '--body', 'Initial scope?')
+        original = self.receipt()['question']
+        pane, _ = self.resumed_builder()
+        question = ('thread', 'question', 'TASK-1', '--body', 'Resume scope?')
+        with patch.dict(os.environ, ORCA_TERMINAL_HANDLE='resumed'):
+            self.invoke_cli(*question, error='exact current primary journal launch')
+        self.reattach_fixture(pane)
+        self.assertEqual(self.reattach(), {'launch_id': 'launch', 'ref': 'TASK-1', 'slot': self.slot,
+                                          'phase': 'STARTED', 'seq': 6, 'event': 'reattached',
+                                          'terminal': 'resumed', 'previous_terminal': 'pane',
+                                          'set_aside_question': 'message-1'})
+        self.assertEqual(self.receipt()['set_aside'], [original])
+        self.invoke_cli(*question, error='exact current primary journal launch')
+        with patch.dict(os.environ, ORCA_TERMINAL_HANDLE='resumed'):
+            asked = self.invoke_cli(*question)
+            self.assertEqual(self.delivered[-1]['--from'], 'resumed')
+            self.assertNotEqual(asked['thread_id'], first['thread_id'])
+            self.reply_to(asked)
+            self.assertTrue(self.invoke_cli('thread', 'result', 'TASK-1', '--body', 'Done')['settled'])
+        self.pane = pane
+        with patch.object(lane_retirement, 'select_merge', return_value={
+                'kind': 'merge', 'finished_ref': 'TASK-1', 'pr': 42, 'merged_at': self.lane.accepted_at + 65}):
+            retired = self.retire_via_cli(pr=42)
+        self.assertEqual((retired['phase'], retired['terminal']), ('FREE', 'resumed'))
+
+    def test_reattach_keeps_answer_result_and_readiness(self):
+        self.thread('open')
+        self.reply_to(self.invoke_cli('thread', 'question', 'TASK-1', '--body', 'Scope?'))
+        attempt = self.invoke_cli('thread', 'result', 'TASK-1', '--body', 'Done')
+        ready = self.invoke_cli('thread', 'ready', 'TASK-2', '--pr', '42')
+        original = self.receipt()
+        pane, _ = self.resumed_builder()
+        _, old = self.reattach_fixture(pane)
+        old.side_effect = None
+        old.return_value = {'terminal': self.pane | {'connected': False}}
+        self.assertIsNone(self.reattach()['set_aside_question'])
+        self.assertEqual(self.receipt(), original | {
+            'scope': original['scope'] | {'terminal': 'resumed', 'incarnation': 'new-inc', 'seq': 6}})
+        with patch.dict(os.environ, ORCA_TERMINAL_HANDLE='resumed'):
+            self.assertEqual(self.invoke_cli('thread', 'result', 'TASK-1', '--body', 'Done'), attempt)
+            self.assertEqual(self.invoke_cli('thread', 'ready', 'TASK-2', '--pr', '42'), ready)
+        self.assertEqual(len(self.delivered), 3)
+
+    def test_reattach_retries_only_the_unfinished_receipt_after_event(self):
+        self.thread('open')
+        self.invoke_cli('thread', 'question', 'TASK-1', '--body', 'Scope?')
+        original = self.receipt()
+        pane, _ = self.resumed_builder()
+        self.reattach_fixture(pane)
+        write_state = state.write
+
+        def interrupted(c, name, attempt):
+            if '-thread-' in name:
+                raise OSError('interrupted thread write')
+            return write_state(c, name, attempt)
+
+        with patch.object(state, 'write', side_effect=interrupted):
+            self.reattach(error='interrupted thread write')
+        lane = lanelog.read_snapshot(self.c, self.slot)
+        self.assertEqual((lane.last_event, lane.seq, lane.terminal), ('reattached', 6, 'resumed'))
+        self.assertEqual(self.receipt(), original)
+        committed = self.reattach_bytes()[0]
+        result = self.reattach()
+        self.assertEqual(result['set_aside_question'], 'message-1')
+        self.assertEqual(self.receipt()['set_aside'], [original['question']])
+        self.assertEqual(self.reattach_bytes()[0], committed)
+        before = self.reattach_bytes()
+        with patch.object(state, 'write', wraps=write_state) as write:
+            self.assertEqual(self.reattach(), result)
+            self.assertFalse(any('-thread-' in recorded.args[1] for recorded in write.call_args_list))
+        self.assertEqual(self.reattach_bytes(), before)
+
+    def reattach_bytes(self):
+        paths = Path(self.c['_state'])
+        log, = paths.glob('slot-*.jsonl')
+        thread, = paths.glob('slot-*-thread-*.json')
+        return log.read_bytes(), thread.read_bytes()
+
+    def test_reattach_refusals_do_not_change_either_file(self):
+        self.thread('open')
+        pane, proc = self.resumed_builder()
+        inventory, _ = self.reattach_fixture(pane)
+
+        def refuse(reason, launch='launch'):
+            before = self.reattach_bytes()
+            self.reattach(launch, error=reason)
+            self.assertEqual(self.reattach_bytes(), before)
+
+        refuse('exact STARTED imported', launch='other')
+        with patch.dict(self.c, lane_log='legacy'):
+            refuse('only in disposable log mode')
+        with patch('fleet.steering.request', return_value={'run': None}):
+            refuse('not_bound_to_configured_run')
+        with patch.object(sys, 'platform', 'darwin'):
+            refuse('Linux process proof')
+        before = self.reattach_bytes()
+        with patch.dict(os.environ, ORCA_TERMINAL_HANDLE='main'):
+            self.invoke_cli('reattach', '--slot', self.slot + '/.', '--launch', 'launch',
+                            error='exact canonical configured slot')
+        self.assertEqual(self.reattach_bytes(), before)
+        for observation, reason in (
+            ({'terminal': self.pane}, 'still connected'),
+            ({'terminal': {'handle': 'other', 'connected': False}}, 'connection state'),
+            ({'terminal': {'handle': 'pane'}}, 'connection state'),
+            (CommandError('runtime_unavailable', code='runtime_unavailable'), 'runtime_unavailable'),
+        ):
+            with self.subTest(observation=observation), patch('fleet.lane_reattach.orca', side_effect=[observation]):
+                refuse(reason)
+        with patch.dict(inventory, panes=inventory['panes'] * 2):
+            refuse('exactly one pane')
+        with patch.dict(inventory, panes=[inventory['panes'][0] | {'terminal': 'main'}]):
+            refuse('pane other than Main')
+        with patch.dict(pane, {'writable': False}):
+            refuse('terminal ownership is unknown or changed')
+        duplicate = proc.with_name('102')
+        duplicate.mkdir()
+        cmd = duplicate / 'cmdline'
+        cmd.write_bytes((proc / 'cmdline').read_bytes())
+        refuse('More than one local process')
+        cmd.unlink()
+        duplicate.rmdir()
+
+        name, attempt = lane_threads._read_attempt(self.c, lanelog.read_snapshot(self.c, self.slot))
+        sending = {'status': 'sending'}
+        for key, value in (('question', sending), ('result', sending), ('next_report', sending),
+                           ('steering', {'token': sending}), ('park', {'status': 'sent'})):
+            with self.subTest(key=key):
+                state.write(self.c, name, attempt | {key: value})
+                refuse('PARK has already begun' if key == 'park' else 'unresolved sending receipt')
+
+    def test_reattach_does_not_create_a_missing_thread_file(self):
+        pane, _ = self.resumed_builder()
+        self.reattach_fixture(pane)
+        self.assertIsNone(self.reattach()['set_aside_question'])
+        self.assertFalse(list(Path(self.c['_state']).glob('slot-*-thread-*.json')))
+        with patch.dict(os.environ, ORCA_TERMINAL_HANDLE='resumed'):
+            self.assertTrue(self.invoke_cli('thread', 'open', 'TASK-1', '--slot', self.slot)['recorded'])
+
     def test_absent_remote_parks_and_retires_at_recorded_base_via_cli(self):
         git, tracked, note = self.park_checkout(record_base=True)
         head = git('rev-parse', 'HEAD')
@@ -754,7 +956,7 @@ class LaneThreadTests(unittest.TestCase):
         self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'PARKED')
         self.assertEqual(self.invoke_cli(*park), parked)
         self.assertEqual(len(self.delivered), 1)
-        self.assertEqual(self.retire_park_via_cli()['phase'], 'FREE')
+        self.assertEqual(self.retire_via_cli()['phase'], 'FREE')
         self.assertEqual(lanelog.read_snapshot(self.c, self.slot).released_completion['base_head'], head)
 
     def assert_absent_remote_requires_push(self):
@@ -880,33 +1082,38 @@ class LaneThreadTests(unittest.TestCase):
         invoke(*park, '--repo-checkout', str(scratch), error='different checkout')
         self.assertEqual(len(self.delivered), 2)
 
-        self.assertEqual(self.retire_park_via_cli()['phase'], 'FREE')
+        self.assertEqual(self.retire_via_cli()['phase'], 'FREE')
         self.c['builder']['max'] = 1
         lanes = launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_parked=True)
         self.assertEqual(lanes[self.slot].released_completion['branch'], 'task-1')
         self.assertEqual((fleet_local.read_text(), (checkout / 'keep').read_text()),
                          ('Fleet local file', 'Bot local file'))
 
-    def retire_park_via_cli(self):
+    def retire_via_cli(self, *, pr=None):
         tree = {'id': 'tree', 'path': self.slot}
         pane = self.pane | {'tabId': 'tab', 'leafId': 'leaf'}
+        handle, incarnation = pane['handle'], pane['incarnationId']
         process = {'pid': 24, 'start': '12', 'boot_id': 'boot', 'tty': '7', 'pgrp': '24'}
         with (patch.object(lane_retirement.sys, 'platform', 'linux'),
               patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main'}),
               patch.object(lane_retirement.health, 'collect', side_effect=[
-                  {'worktrees': [tree], 'panes': [{'path': self.slot, 'terminal': 'pane', 'incarnation_id': 'inc'}]},
+                  {'worktrees': [tree], 'panes': [{'path': self.slot, 'terminal': handle, 'incarnation_id': incarnation}]},
                   {'worktrees': [tree], 'panes': []},
               ]),
               patch.object(lane_retirement, '_idle', return_value={'process': process}),
               patch.object(lane_retirement, '_process_exited', return_value=True),
               patch.object(lane_retirement, 'orca', side_effect=[
                   {'terminal': pane},
-                  {'send': {'handle': 'pane', 'accepted': True, 'prompt': {'processIncarnation': 'inc'}}},
-                  {'wait': {'handle': 'pane', 'condition': 'exit', 'satisfied': True, 'status': 'exited',
+                  {'send': {'handle': handle, 'accepted': True, 'prompt': {'processIncarnation': incarnation}}},
+                  {'wait': {'handle': handle, 'condition': 'exit', 'satisfied': True, 'status': 'exited',
                             'exitCode': 0, 'exitCause': {'kind': 'exited', 'exitCode': 0}}},
                   {'terminal': pane | {'connected': False, 'writable': False}},
-              ])):
-            return self.invoke_cli('retire', '--slot', self.slot, '--launch', self.lane.launch_id)
+              ]) as native):
+            result = self.invoke_cli('retire', '--slot', self.slot, '--launch', self.lane.launch_id,
+                                     *(['--pr', str(pr)] if pr is not None else ()))
+            self.assertIn(call(self.c, 'terminal', 'send', '--terminal', handle, '--text', '/exit', '--enter'),
+                          native.call_args_list)
+            return result
 
     def test_park_records_once_and_finishes_after_append_failure(self):
         git, _, _ = self.park_checkout()

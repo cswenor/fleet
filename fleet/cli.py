@@ -83,6 +83,9 @@ def main():
     p.add_argument('--seq', type=int, help='log mode only: exact committed sequence to reconcile')
     p.add_argument('--clear-fresh-plan', action='store_true',
                    help='legacy only: abandon an exact fresh-piece plan with a PARK conflict or no Pad identity')
+    p = sub.add_parser('reattach', help='Main reattaches a resumed builder to its exact log-mode launch')
+    p.add_argument('--slot', required=True)
+    p.add_argument('--launch', required=True, dest='launch_id')
     p = sub.add_parser('lane-cutover', help='Main records final legacy lane dispositions before migration')
     action = p.add_subparsers(dest='cutover_command', required=True)
     claims = action.add_parser('claims', help='show the exact legacy claim summary and digest to review')
@@ -265,6 +268,12 @@ def main():
         c = load(args.config)
         if args.command == 'serve' and args.require_log_mode and c.get('lane_log') != 'log':
             raise ValueError('serve --require-log-mode requires lane_log: log')
+        if args.command == 'reattach':
+            if c.get('lane_log') != 'log':
+                raise ValueError('reattach is available only in disposable log mode')
+            from .lane_reattach import reattach
+            print(json.dumps(reattach(c, args.slot, args.launch_id)))
+            return 0
         if c.get('lane_log') == 'log':
             if args.command == 'thread':
                 from . import lane_threads

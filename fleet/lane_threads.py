@@ -688,12 +688,18 @@ def _require_same_ref_ready(c, lane):
                                    comment_id=completion['handoff'])
 
 
+def _attempt_name(lane):
+    return f'{lane.slot}-thread-{sha256(lane.launch_id.encode()).hexdigest()}'
+
+
+def _attempt_scope(lane):
+    return {field: getattr(lane, field) for field in (
+        'slot', 'seq', 'launch_id', 'session_id', 'terminal', 'incarnation')}
+
+
 def _read_attempt(c, lane, *, parked_replay=False):
     # The slot lease covers the read and every atomic replacement.
-    digest = sha256(lane.launch_id.encode()).hexdigest()
-    name = f'{lane.slot}-thread-{digest}'
-    scope = {field: getattr(lane, field) for field in (
-        'slot', 'seq', 'launch_id', 'session_id', 'terminal', 'incarnation')}
+    name, scope = _attempt_name(lane), _attempt_scope(lane)
     if parked_replay:
         # PARK is the immediately following event; replay its original receipt.
         scope['seq'] -= 1

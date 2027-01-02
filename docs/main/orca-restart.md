@@ -55,3 +55,5 @@ lanes keep their launch receipts until Main records positive exit proof with
 For log-mode lanes, use [witness-based reconcile](retire-builders.md#disposable-log-mode-reconcile)
 only for supported outcomes; a manual exit does not by itself release a lane.
 Report unreconciled receipts rather than resetting them or guessing a lane is free.
+
+If builder terminals died and their sessions were resumed in new terminals, [reattach them](reattach-builders.md).
