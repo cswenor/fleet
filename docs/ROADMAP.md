@@ -146,6 +146,9 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 An accepted launch waits up to 60 seconds for its startup journal and prints
 the exact reconciliation command if startup is still unconfirmed.
 
+**TASK-721:** Main can [reattach a resumed builder](main/reattach-builders.md)
+to its existing log-mode launch and task thread without retiring or relaunching it.
+
 **TASK-712 / TASK-713:** [Task threads](main/task-threads.md#builder-task-threads)
 check locally missing full object IDs against the project's GitHub repository
 before warning. Unavailable lookups do not warn. The builder prompt asks for

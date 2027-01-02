@@ -145,6 +145,7 @@ _TRANSITIONS = {
     'started': (('DISPATCHED',), 'STARTED', 'launch_id proof'),
     'startup_unconfirmed': (('DISPATCHED',), 'UNCONFIRMED', 'launch_id reason'),
     'reconcile_started': (('DISPATCHED', 'UNCONFIRMED'), 'STARTED', 'launch_id proof'),
+    'reattached': (('STARTED',), 'STARTED', f'launch_id {_ACCEPTANCE} evidence'),
     'parked': (('STARTED',), 'PARKED', 'launch_id resume_note'),
     'retire_intent': (('STARTED', 'PARKED'), 'RETIRING', 'launch_id intent'),
     'settled_outcome': (_POST_DISPATCH, 'SETTLED', 'launch_id evidence'),
@@ -227,6 +228,36 @@ def _validate_exact(current, observation):
     proof = observation.get('proof')
     if not isinstance(proof, dict) or not proof:
         raise LaneLogError('exact observation proof required')
+
+
+def _reattached_request(current, argv, identity):
+    old = current.request['argv']
+    split = next((i for i, arg in enumerate(old) if arg in ('--session-id', '--resume')), None)
+    if (split is None or not isinstance(argv, list) or not all(_text(arg) for arg in argv)
+            or len(argv) not in (split + 2, split + 3) or argv[:split] != old[:split]
+            or argv[split] != '--resume' or (len(argv) == split + 3 and not argv[-1].startswith('@'))):
+        raise LaneLogError('reattach requires unchanged launch settings and exactly --resume JOURNAL with at most one @argument')
+    journal = Path(argv[split + 1])
+    if (journal.parent != Path(current.request['journal_dir'])
+            or not journal.name.endswith(f'_{current.session_id}.jsonl')):
+        raise LaneLogError('reattach requires the exact session journal directly in the launch journal directory')
+    if not isinstance(identity, list) or len(identity) != 4 or any(type(n) is not int for n in identity):
+        raise LaneLogError('reattach requires a four-integer executable file identity')
+    return {**current.request, 'argv': argv,
+            'authority': {**current.request['authority'], 'file_identity': identity}}
+
+
+def _validate_reattachment(current, payload):
+    evidence = payload['evidence']
+    expected = {'disposition': 'RESUMED', 'slot': current.slot, 'launch_id': current.launch_id,
+                'session_id': current.session_id, 'terminal': payload['terminal'],
+                'incarnation': payload['incarnation'],
+                'previous': {'terminal': current.terminal, 'incarnation': current.incarnation}}
+    if any(evidence.get(key) != value for key, value in expected.items()):
+        raise LaneLogError('reattach evidence must name the exact launch, session, and previous and resumed panes')
+    if not isinstance(evidence.get('proof'), dict) or not evidence['proof']:
+        raise LaneLogError('reattach requires nonempty proof')
+    return _reattached_request(current, evidence.get('argv'), evidence.get('file_identity'))
 
 
 def _validate_import_resolution(current, evidence, slot):
@@ -416,6 +447,8 @@ def _apply(current, event):
         released_completion=released_completion, last_event_at=event_at,
         intent=payload.get('intent'), retiring_from=current.phase if destination == 'RETIRING' else None,
     )
+    if kind == 'reattached':
+        changes['request'] = _validate_reattachment(current, payload)
     if kind == 'dispatch_intent':
         changes['dispatch_intent_at'] = event_at
     if kind in ('dispatch_accepted', 'reconcile_dispatch_accepted'):
